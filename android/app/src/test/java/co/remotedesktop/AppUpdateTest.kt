@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Looper
 import android.util.Base64
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.google.android.material.button.MaterialButton
@@ -177,11 +178,17 @@ class AppUpdateTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            val card = activity.findViewById<View>(R.id.appUpdateCard)
             val notice = activity.findViewById<TextView>(R.id.appUpdateNotice)
-            assertEquals(View.VISIBLE, notice.visibility)
-            assertEquals("Update available: 99.0.0 · Tap to download", notice.text.toString())
+            assertEquals(View.VISIBLE, card.visibility)
+            assertEquals("Version 99.0.0 · Tap to download", notice.text.toString())
+            // A card of its own, which says whose update it is: as a line in
+            // the devices' card it read as an update for one of them.
+            assertNull(activity.findViewById<View>(R.id.statusCard).findViewById<View>(R.id.appUpdateCard))
+            assertEquals("Update for this phone",
+                ((notice.parent as ViewGroup).getChildAt(0) as TextView).text.toString())
             // The same download as Settings'.
-            notice.performClick()
+            card.performClick()
             val started = shadowOf(activity).nextStartedActivity
             assertEquals(Intent.ACTION_VIEW, started.action)
             assertEquals("https://github.com/TheoGibbons/remote-desktop/releases/download/v99.0.0/RemoteDesktop-Android.apk",
@@ -189,12 +196,12 @@ class AppUpdateTest {
 
             // Once this phone has the newest, the notice goes.
             welcome(BuildConfig.VERSION_NAME)
-            assertEquals(View.GONE, notice.visibility)
+            assertEquals(View.GONE, card.visibility)
 
             // A release while the home screen is open brings it straight back.
             receive("""{"type":"latest","version":"99.0.1"}""")
-            assertEquals(View.VISIBLE, notice.visibility)
-            assertEquals("Update available: 99.0.1 · Tap to download", notice.text.toString())
+            assertEquals(View.VISIBLE, card.visibility)
+            assertEquals("Version 99.0.1 · Tap to download", notice.text.toString())
         } finally {
             controller.pause().stop().destroy()
         }
@@ -203,7 +210,7 @@ class AppUpdateTest {
         AppUpdate.enabledOverride = false
         val quiet = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
-            assertEquals(View.GONE, quiet.get().findViewById<View>(R.id.appUpdateNotice).visibility)
+            assertEquals(View.GONE, quiet.get().findViewById<View>(R.id.appUpdateCard).visibility)
         } finally {
             quiet.pause().stop().destroy()
         }

@@ -31,6 +31,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var retryBtn: ImageButton
     private lateinit var permissionsSubtitle: TextView
     private lateinit var thisPhoneName: TextView
+    private lateinit var appUpdateCard: View
     private lateinit var appUpdateNotice: TextView
 
     private val stateListener: (String) -> Unit = { refreshStatus() }
@@ -82,8 +83,9 @@ class MainActivity : AppCompatActivity() {
         retryBtn = findViewById(R.id.retryNow)
         permissionsSubtitle = findViewById(R.id.permissionsSubtitle)
         thisPhoneName = findViewById(R.id.thisPhoneName)
+        appUpdateCard = findViewById(R.id.appUpdateCard)
         appUpdateNotice = findViewById(R.id.appUpdateNotice)
-        appUpdateNotice.setOnClickListener { AppUpdate.latest(this)?.let { AppUpdate.openDownload(this, it) } }
+        appUpdateCard.setOnClickListener { AppUpdate.latest(this)?.let { AppUpdate.openDownload(this, it) } }
 
         findViewById<MaterialCardView>(R.id.sessionIdCard).setOnClickListener {
             startActivity(Intent(this, SessionIdActivity::class.java))
@@ -203,9 +205,10 @@ class MainActivity : AppCompatActivity() {
         statusSubtitle.visibility = if (subtitle == null) View.GONE else View.VISIBLE
         showPeers(peers)
 
-        // This phone is behind the newest release the relay named.
+        // This phone is behind the newest release the relay named. In a card
+        // of its own, apart from the devices: it is this phone that updates.
         val update = AppUpdate.latest(this)?.takeIf { AppUpdate.updateAvailable(this) }
-        appUpdateNotice.visibility = if (update == null) View.GONE else View.VISIBLE
+        appUpdateCard.visibility = if (update == null) View.GONE else View.VISIBLE
         if (update != null) appUpdateNotice.text = getString(R.string.home_update_available, update)
 
         val required = PermissionsActivity.required(this)
