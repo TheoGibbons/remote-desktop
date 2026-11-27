@@ -43,12 +43,15 @@ const ok = (name, cond) => results.push([name, !!cond]);
 function connect(device, name, key = KEY, uid = undefined, version = undefined) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(URL);
-    const client = { ws, msgs: [], bins: [], welcome: null, closed: false };
+    const client = { ws, msgs: [], bins: [], checks: [], welcome: null, closed: false };
     ws.on("close", () => (client.closed = true));
     ws.on("open", () => ws.send(JSON.stringify({ type: "hello", session: key, device, name, uid, version })));
     ws.on("message", (data, isBinary) => {
       if (isBinary) return void client.bins.push(data);
       const m = JSON.parse(data.toString());
+      // The relay says so every time it has asked GitHub and found nothing
+      // new, every 200 ms here. Kept apart from what a test is counting.
+      if (m.type === "latest-checked") return void client.checks.push(m);
       client.msgs.push(m);
       if (m.type === "welcome") { client.welcome = m; resolve(client); }
       if (m.type === "error") reject(new Error(m.code));
@@ -285,6 +288,13 @@ async function main() {
   const legacy = await connect("android", "legacy-phone", versionKey, "uid-legacy", "../../evil");
   await sleep(150);
   ok("welcome names the latest release", oldPc.welcome.latest === "1.2.3");
+  ok("welcome says how many seconds ago GitHub was last asked",
+    Number.isInteger(oldPc.welcome.latestChecked) && oldPc.welcome.latestChecked >= 0 && oldPc.welcome.latestChecked < 60);
+  // The relay asks GitHub again every 200 ms here, and says so each time it finds nothing new.
+  for (let i = 0; i < 50 && !(oldPc.checks.length && newPhone.checks.length); i++) await sleep(50);
+  ok("connected devices hear of each check that found nothing new",
+    oldPc.checks.length > 0 && newPhone.checks.length > 0 && oldPc.checks.every((m) => !("from" in m)) &&
+    !oldPc.msgs.some((m) => m.type === "latest"));
   ok("welcome lists each peer's version",
     newPhone.welcome.peers.find((p) => p.id === oldPc.welcome.id)?.version === "1.0.50");
   ok("peer-joined carries the version",
@@ -298,6 +308,10 @@ async function main() {
   release = { tag_name: "v1.2.4", assets: [asset("RemoteDesktop-Windows-x64.exe"), asset("RemoteDesktop-Android.apk", "new")] };
   await sleep(600);
   ok("a half-uploaded release is not announced", !oldPc.msgs.some((m) => m.type === "latest"));
+  // Nor does a check that could not name the newest release count as one.
+  const checkedBefore = oldPc.checks.length;
+  await sleep(600);
+  ok("a check that found a release still uploading is not passed on", oldPc.checks.length === checkedBefore);
   release = { tag_name: "v1.2.5-beta", prerelease: true, assets: release.assets.map((a) => asset(a.name)) };
   await sleep(600);
   ok("a prerelease is not announced", !oldPc.msgs.some((m) => m.type === "latest"));

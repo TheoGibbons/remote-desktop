@@ -622,9 +622,14 @@ internal static class PrivacyLifecycleTests
             if (streamer.IsStreaming || auth.AllPeersTrusted)
                 throw new Exception("Back on the relay, and before it has said who is there, this PC would send to everybody");
             Invoke(host, "OnJson", new JsonObject { ["type"] = "welcome", ["id"] = "this-pc", ["peers"] = new JsonArray(
-                new JsonObject { ["id"] = peer, ["device"] = "android", ["name"] = "Someone else" }) });
+                new JsonObject { ["id"] = peer, ["device"] = "android", ["name"] = "Someone else" }),
+                ["latest"] = Updater.RunningVersion, ["latestChecked"] = 120 });
             if (streamer.IsStreaming || auth.AllPeersTrusted || auth.IsTrusted(peer))
                 throw new Exception("A device that was handed a viewer's old id was sent this PC's screen, or taken for approved");
+            // The welcome also names the newest release, and how long ago the relay had that from GitHub.
+            if (Field<Updater>(host, "_updater").CheckedAt is not { } releaseCheckedAt ||
+                releaseCheckedAt > DateTime.Now.AddSeconds(-120) || releaseCheckedAt < DateTime.Now.AddSeconds(-125))
+                throw new Exception("The relay's age for its last check for a release was not made a time on this PC");
             host.AllowStreamCheck.IsChecked = false;
             // The same for what a device asked of the clipboard before the drop:
             // neither carried out nor answered under an id that has changed hands.
@@ -1121,6 +1126,34 @@ internal static class PrivacyLifecycleTests
             var updater = Field<Updater>(host, "_updater");
             void SetBacking(object o, string property, object? value) => o.GetType()
                 .GetField($"<{property}>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(o, value);
+            // With nothing newer out, the window says so and as of when. This
+            // PC asks nobody itself: the relay asks GitHub every ten minutes
+            // and says each time it found nothing new. Only the relay's own
+            // word moves the time on.
+            {
+                var upToDate = (System.Windows.Controls.TextBlock)host.FindName("UpdateText");
+                void Says(Func<bool> ok, string otherwise)
+                {
+                    for (int i = 0; i < 400 && !ok(); i++) Pump(5);
+                    if (!ok()) throw new Exception($"{otherwise}: \"{upToDate.Text}\"");
+                }
+                var longAgo = new DateTime(2020, 1, 2, 3, 4, 0);
+                SetBacking(updater, "CheckedAt", longAgo);
+                Invoke(host, "OnJson", new JsonObject { ["type"] = "latest-checked", ["from"] = "a-device" });
+                if (updater.CheckedAt != longAgo) throw new Exception("A device moved on the time this PC last heard there was nothing newer");
+                Invoke(host, "OnJson", new JsonObject { ["type"] = "latest-checked" });
+                if (updater.CheckedAt is not { } heard || heard < DateTime.Now.AddSeconds(-30))
+                    throw new Exception("The relay's word that it had checked again did not move the time on");
+                Says(() => upToDate.Text == Updater.UpToDateText(heard) && upToDate.Text.StartsWith("Up to date (last checked ") &&
+                           upToDate.Visibility == Visibility.Visible,
+                    "The window does not say it is up to date as of the relay's last check");
+                // A release the relay has just seen was checked for just now.
+                SetBacking(updater, "CheckedAt", longAgo);
+                Invoke(host, "OnJson", new JsonObject { ["type"] = "latest", ["version"] = updater.CurrentVersion });
+                if (updater.CheckedAt is not { } seen || seen < DateTime.Now.AddSeconds(-30))
+                    throw new Exception("Being told of the newest release did not count as its having been checked for");
+                Console.WriteLine("PASS: \"Up to date\" says when the relay last checked, and only the relay's word moves that on");
+            }
             const string asker = "update-asker";
             trusted.Add(asker);
             updater.OnLatest("99.0.0");

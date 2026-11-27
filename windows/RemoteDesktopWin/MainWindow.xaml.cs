@@ -382,14 +382,28 @@ public partial class MainWindow : Window
     // The relay names the newest release; this PC downloads it straight away
     // and installs it once nobody has been using the app for a few minutes.
 
-    private void OnLatestRelease(string? version)
+    /// <param name="checkedAgo">How long ago the relay had it from GitHub, if it said.</param>
+    private void OnLatestRelease(string? version, TimeSpan? checkedAgo = null)
     {
         // A development copy stays the build it is. Never hearing of a release
         // also keeps "update now" from a paired device from doing anything.
         if (AppProfile.Name != null) return;
-        _updater.OnLatest(version);
+        _updater.OnLatest(version, checkedAgo);
         _ = _updater.PrepareAsync();
         RefreshDeviceList(); // other PCs that are behind can now be asked to update
+    }
+
+    /// <summary>The relay's <c>latestChecked</c>: a whole number of seconds, or nothing usable.</summary>
+    private static TimeSpan? SecondsAgo(JsonNode? node)
+    {
+        if (node is not JsonValue value) return null;
+        // As a number read from text it is had as a double; one a program put there is whatever it was.
+        double seconds;
+        if (value.TryGetValue<double>(out var parsed)) seconds = parsed;
+        else if (value.TryGetValue<long>(out var whole)) seconds = whole;
+        else if (value.TryGetValue<int>(out var small)) seconds = small;
+        else return null;
+        return seconds >= 0 && seconds < 1e9 ? TimeSpan.FromSeconds(seconds) : null;
     }
 
     /// <summary>The app can't update itself, so the user has to.</summary>
@@ -402,7 +416,7 @@ public partial class MainWindow : Window
         var latest = _updater.Latest;
         var phase = _updater.Target == latest ? _updater.State : Updater.Phase.Idle;
         string? text = null, button = null;
-        if (latest != null && !_updater.UpdateAvailable) text = "Up to date";
+        if (latest != null && !_updater.UpdateAvailable) text = Updater.UpToDateText(_updater.CheckedAt);
         else if (_updater.UpdateAvailable)
         {
             (text, button) = phase switch
@@ -1174,7 +1188,7 @@ public partial class MainWindow : Window
         // Only the relay says who is in the session, and its own messages
         // have no sender. From a device, these are a device posing as the
         // relay, whether or not it encrypted them.
-        if (from != null && type is "welcome" or "peer-joined" or "peer-left" or "error" or "latest") return;
+        if (from != null && type is "welcome" or "peer-joined" or "peer-left" or "error" or "latest" or "latest-checked") return;
 
         switch (type)
         {
@@ -1188,12 +1202,18 @@ public partial class MainWindow : Window
                 foreach (var p in _peers)
                     _auth.OnPeerJoined(p.Id, p.Name, p.Device);
                 RefreshDeviceList();
-                OnLatestRelease(ClipboardService.Str(msg["latest"]));
+                OnLatestRelease(ClipboardService.Str(msg["latest"]), SecondsAgo(msg["latestChecked"]));
                 break;
 
             case "latest":
                 // Only the relay's own word counts; a peer's message carries "from".
-                if (from == null) OnLatestRelease(ClipboardService.Str(msg["version"]));
+                // It is sent the moment the relay sees the release, so it was checked now.
+                if (from == null) OnLatestRelease(ClipboardService.Str(msg["version"]), TimeSpan.Zero);
+                break;
+
+            case "latest-checked":
+                // The relay asked GitHub again and there is nothing newer.
+                if (from == null && AppProfile.Name == null) _updater.OnChecked();
                 break;
 
             case "update-now":

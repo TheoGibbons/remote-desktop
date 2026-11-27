@@ -265,6 +265,10 @@ function handleHello(client, msg, helloTimer) {
     binaryTo: true,
     // Left out until GitHub has answered.
     latest: latestVersion ?? undefined,
+    // How many seconds ago GitHub last said so, for "last checked" in the
+    // apps. An age and not a time: the device's clock need not agree with
+    // this one's.
+    latestChecked: latestVersion ? Math.round((Date.now() - latestCheckedAt) / 1000) : undefined,
   });
 
   for (const p of peers.values()) {
@@ -395,7 +399,15 @@ setInterval(() => {
 
 // The newest published app release, or null until GitHub has answered.
 let latestVersion = null;
+// When GitHub last answered that it is the newest (Date.now()).
+let latestCheckedAt = 0;
 let lastReleaseProblem = null;
+
+function tellEveryone(message) {
+  for (const peers of sessions.values()) {
+    for (const c of peers.values()) send(c, message);
+  }
+}
 
 async function checkLatestRelease() {
   let problem = null;
@@ -414,11 +426,16 @@ async function checkLatestRelease() {
       problem = `v${version} is still uploading`;
     } else if (version !== latestVersion) {
       latestVersion = version;
+      latestCheckedAt = Date.now();
       console.log(`[release] latest apps are v${version}`);
       // Devices stay connected for days, so tell them now, not on their next join.
-      for (const peers of sessions.values()) {
-        for (const c of peers.values()) send(c, { type: "latest", version });
-      }
+      tellEveryone({ type: "latest", version });
+    } else {
+      // Nothing new. Devices are told that too, so an app that says it is up
+      // to date can say as of when: one connected for days has otherwise
+      // heard nothing since it joined.
+      latestCheckedAt = Date.now();
+      tellEveryone({ type: "latest-checked" });
     }
   } catch (e) {
     problem = `check failed: ${e.message}`;

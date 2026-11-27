@@ -46,6 +46,31 @@ internal static class Program
         Check("the same version is not an update", updater.Latest == "1.0.52" && !updater.UpdateAvailable);
         updater.OnLatest("1.0.53");
         Check("a newer version is an update", updater.UpdateAvailable);
+
+        // "Up to date" says as of when. This PC asks nobody: the relay asks
+        // GitHub, and passes on how long ago it last did.
+        Check("a relay that does not say when it asked leaves no time",
+            updater.CheckedAt == null && Updater.UpToDateText(updater.CheckedAt) == "Up to date");
+        int changes = 0;
+        updater.Changed += () => changes++;
+        updater.OnLatest("1.0.53", TimeSpan.FromSeconds(90));
+        Check("the relay's age for its last check becomes a time here",
+            updater.CheckedAt is { } at && at > DateTime.Now.AddSeconds(-95) && at <= DateTime.Now.AddSeconds(-90) && changes == 1);
+        updater.OnLatest("1.0.53", TimeSpan.FromSeconds(-5));
+        updater.OnLatest("1.0.53", TimeSpan.MaxValue);
+        Check("an age that is no age changes nothing", updater.CheckedAt <= DateTime.Now.AddSeconds(-90) && changes == 1);
+        updater.OnChecked();
+        Check("a check that found nothing new moves the time on",
+            updater.CheckedAt > DateTime.Now.AddSeconds(-5) && changes == 2);
+        var moment = new DateTime(2026, 11, 27, 13, 40, 0);
+        Check("the time is given the way this PC writes dates",
+            Updater.UpToDateText(moment) == $"Up to date (last checked {moment:g})" && Updater.UpToDateText(moment).Contains("40"));
+        updater.OnLatest("1.0.54");
+        Check("another release, from a relay that does not say when it asked, forgets the time",
+            updater.Latest == "1.0.54" && updater.CheckedAt == null && changes == 3);
+        var unasked = new Updater("1.0.52", Path.Combine(Path.GetTempPath(), "never-used.exe"));
+        unasked.OnChecked();
+        Check("a check means nothing before a release has been named", unasked.CheckedAt == null);
     }
 
     private static void Checksums()

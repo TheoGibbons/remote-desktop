@@ -41,9 +41,10 @@ route to one peer; otherwise it is broadcast to all other peers in the session.
 
 | type          | fields                                | notes |
 |---------------|----------------------------------------|-------|
-| `welcome`     | `id` (your peer id), `peers` (array of `{id, device, name, version?}`), `binaryTo`?, `latest`? | Reply to `hello`. `binaryTo: true` means this relay delivers [addressed binary frames](#addressed-binary-frames); older relays omit it. `latest` is the newest released app version (see [Updates](#updates)); left out until the relay knows it. A peer's `version` is missing for apps from before it was sent. |
+| `welcome`     | `id` (your peer id), `peers` (array of `{id, device, name, version?}`), `binaryTo`?, `latest`?, `latestChecked`? | Reply to `hello`. `binaryTo: true` means this relay delivers [addressed binary frames](#addressed-binary-frames); older relays omit it. `latest` is the newest released app version (see [Updates](#updates)); left out until the relay knows it. `latestChecked` comes with it: how many seconds ago GitHub last told the relay so. An age and not a time, so the device's clock need not agree with the relay's. Relays up to v1.0.69 omit it. A peer's `version` is missing for apps from before it was sent. |
 | `peer-joined` | `peer` `{id, device, name, version?}`  | |
 | `latest`      | `version`                              | A new release is out. Sent to every connected device when the relay first sees it. A device trusts only the relay's own message, which has no `from`. |
+| `latest-checked` | none                                | The relay has asked GitHub again and the newest release is still the one it named. Sent to every connected device after each such check, every 10 minutes, so that an app saying it is up to date can say as of when; a device connected for days would otherwise have heard nothing since it joined. Not sent after a check that failed or that found a release still uploading. Only the relay's own counts, as with `latest`. Relays up to v1.0.69 do not send it, and apps that do not know it ignore it. |
 | `peer-left`   | `id`                                   | |
 | `error`       | `code`, `message`, `retryAfter`?       | e.g. `rate-limited`, `banned`, `too-many-connections`, `bad-hello`. Connection is closed after. A ban carries `retryAfter`, the seconds until the relay accepts this IP again. |
 
@@ -56,6 +57,11 @@ uploaded. It never announces its own version: pushing `main` deploys the relay
 before the tag build has published the apps, and a failed build publishes
 nothing. Drafts and prereleases are ignored. Versions compare numerically
 (`1.0.10` > `1.0.9`), and a prerelease comes before its release.
+
+No app asks GitHub itself, so "last checked" in an app is the relay's last
+check that GitHub answered: `latestChecked` in `welcome`, then the arrival of
+each `latest-checked` or `latest`. The Windows app shows it beside "Up to
+date". With a relay that does not say, it shows "Up to date" alone.
 
 - **Windows** downloads the release's exe beside the running one as `.new`. It
   must match the release's `SHA256SUMS.txt`, report that version, and carry a
@@ -1006,7 +1012,7 @@ is not encrypted and has a `from`: a device speaks to another only inside
 `enc`. It takes `from` from the envelope alone, never from inside the
 encrypted message. And it drops `welcome`, `peer-joined`, `peer-left`, `error`
 and `latest` when they come with a `from`, encrypted or not: only the relay
-says who is in the session.
+says who is in the session. The Windows app treats `latest-checked` the same.
 
 **What the relay can still see (metadata):** connection timing/size, IP (for
 rate limiting), the `pairId`, each peer's `device` type and chosen `name`, and

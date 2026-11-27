@@ -52,6 +52,15 @@ public sealed class Updater
     /// <summary>The newest release, as the relay last said, or null before it has.</summary>
     public string? Latest { get; private set; }
 
+    /// <summary>
+    /// When the relay last had it from GitHub that <see cref="Latest"/> is the
+    /// newest release, in this PC's time, or null if it has not said. This PC
+    /// asks nobody itself: the relay asks GitHub every ten minutes and says
+    /// each time what came of it. Relays before v1.0.70 name the release and
+    /// not when they asked.
+    /// </summary>
+    public DateTime? CheckedAt { get; private set; }
+
     public Phase State { get; private set; }
 
     /// <summary>Why the last attempt failed, for <see cref="Phase.Failed"/> and <see cref="Phase.Unsupported"/>.</summary>
@@ -95,12 +104,37 @@ public sealed class Updater
     public string OldPath => _exePath + ".old";
 
     /// <summary>The relay named the newest release.</summary>
-    public void OnLatest(string? version)
+    /// <param name="checkedAgo">How long ago the relay had that from GitHub, if it said.</param>
+    public void OnLatest(string? version, TimeSpan? checkedAgo = null)
     {
-        if (version == null || !VersionPattern.IsMatch(version) || version == Latest) return;
+        if (version == null || !VersionPattern.IsMatch(version)) return;
+        bool changed = version != Latest;
         Latest = version;
+        if (checkedAgo is { } ago && ago >= TimeSpan.Zero && ago < LongestAgo)
+        {
+            CheckedAt = DateTime.Now - ago;
+            changed = true;
+        }
+        // Another release, named by a relay that does not say when it asked:
+        // the time kept is of an answer that no longer holds.
+        else if (changed) CheckedAt = null;
+        if (changed) Changed?.Invoke();
+    }
+
+    /// <summary>The relay has just asked GitHub again, and <see cref="Latest"/> is still the newest.</summary>
+    public void OnChecked()
+    {
+        if (Latest == null) return;
+        CheckedAt = DateTime.Now;
         Changed?.Invoke();
     }
+
+    // Longer ago than this is not an age a relay would send.
+    private static readonly TimeSpan LongestAgo = TimeSpan.FromDays(3650);
+
+    /// <summary>What the window says when there is nothing newer than this app.</summary>
+    public static string UpToDateText(DateTime? checkedAt) =>
+        checkedAt is { } at ? $"Up to date (last checked {at:g})" : "Up to date";
 
     /// <summary>
     /// Downloads and checks the newest release, once per version. True when it
