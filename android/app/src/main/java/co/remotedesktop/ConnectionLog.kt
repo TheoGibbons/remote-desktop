@@ -115,6 +115,9 @@ object ConnectionLog {
         save()
     }
 
+    /** The relay's name couldn't be looked up: almost always no internet. */
+    const val NO_ADDRESS = "Couldn't look up the relay's address"
+
     /** Why a socket failed, in words. The exception text goes in the detail. */
     fun reasonFor(t: Throwable, httpCode: Int? = null): String {
         if (httpCode != null) return "The relay answered HTTP $httpCode instead of connecting"
@@ -122,7 +125,7 @@ object ConnectionLog {
         return when {
             t is SocketTimeoutException && msg.startsWith("sent ping") ->
                 "No reply to a ping within ${ConnectionManager.PING_INTERVAL_S} s"
-            t is UnknownHostException -> "Couldn't look up the relay's address"
+            t is UnknownHostException -> NO_ADDRESS
             t is NoRouteToHostException -> "No route to the relay"
             t is ConnectException -> "Couldn't reach the relay"
             t is SocketTimeoutException -> "Timed out waiting for the relay"

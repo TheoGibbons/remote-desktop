@@ -1187,6 +1187,27 @@ internal static class PrivacyLifecycleTests
                 Shows(null, "The relay's next check left the failed check for updates on show");
                 Console.WriteLine("PASS: \"Check for updates\" says when it can't, takes only the relay's answer, and says when that answer is a failure");
             }
+            // With no internet the relay's name can't be looked up, and .NET
+            // says only "Unable to connect to the remote server". The window
+            // says what that nearly always means. ".invalid" is never a name.
+            {
+                using var probe = new System.Net.WebSockets.ClientWebSocket();
+                Exception? lookupFailed = null;
+                try { probe.ConnectAsync(new Uri("wss://relay.does-not-exist.invalid/ws"), CancellationToken.None).GetAwaiter().GetResult(); }
+                catch (Exception ex) { lookupFailed = ex; }
+                if (lookupFailed == null || WsClient.LookupFailure(lookupFailed) == null)
+                    throw new Exception($"A name that can't be looked up was not recognised as one: {lookupFailed?.Message}");
+                if (WsClient.LookupFailure(new System.Net.WebSockets.WebSocketException("Unable to connect to the remote server",
+                        new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused))) != null)
+                    throw new Exception("A refused connection was taken for no internet");
+                var subtitle = (System.Windows.Controls.TextBlock)host.FindName("StatusSubtitle");
+                Invoke(host, "ApplyState", $"disconnected: {WsClient.NoInternet} — retrying in 2s");
+                if (subtitle.Text != "No internet connection. It reconnects by itself once you're back online.")
+                    throw new Exception($"With no internet the window says \"{subtitle.Text}\"");
+                Invoke(host, "ApplyState", "disconnected: closed by server (4000) — retrying in 2s");
+                if (!subtitle.Text.Contains("closed by server")) throw new Exception($"Another reason was replaced: \"{subtitle.Text}\"");
+                Console.WriteLine("PASS: a relay whose name can't be looked up is shown as no internet connection, and nothing else is");
+            }
             const string asker = "update-asker";
             trusted.Add(asker);
             updater.OnLatest("99.0.0");

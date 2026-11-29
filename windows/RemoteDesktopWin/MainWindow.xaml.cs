@@ -994,6 +994,8 @@ public partial class MainWindow : Window
         return $"{lost} ({(retry >= 0 ? why[..retry] : why).TrimEnd('.')})";
     }
 
+    private const string NoInternetText = "No internet connection. It reconnects by itself once you're back online.";
+
     private void UpdateStatusCard()
     {
         var s = _lastState;
@@ -1016,7 +1018,11 @@ public partial class MainWindow : Window
         {
             StatusTitle.Text = "Not connected";
             StatusDot.Fill = (System.Windows.Media.Brush)FindResource("RdDangerBrush");
-            StatusSubtitle.Text = s.StartsWith("disconnected") ? s : "Save & connect to join the session";
+            StatusSubtitle.Text =
+                !s.StartsWith("disconnected") ? "Save & connect to join the session"
+                // app.log keeps the lookup that failed; here it is what that nearly always means.
+                : s.StartsWith("disconnected: " + WsClient.NoInternet) ? NoInternetText
+                : s;
         }
         ApplySectionVisibility();
     }

@@ -92,6 +92,14 @@ public class WsClient : IDisposable
 
     public string? MyId { get; private set; }
 
+    /// <summary>The reason given when the relay's name can't be looked up,
+    /// which almost always means this PC has no internet.</summary>
+    public const string NoInternet = "no internet connection";
+
+    // Said once in app.log per spell offline, with Windows' own words; the
+    // window shows NoInternet in their place.
+    private bool _offlineLogged;
+
     public event Action<JsonNode>? JsonReceived;   // always the decrypted inner message
     public event Action<byte[]>? BinaryReceived;   // decrypted [frameType][payload]
     public event Action<string>? StateChanged;     // "connecting" | "connected" | "disconnected: <why>"
@@ -241,6 +249,12 @@ public class WsClient : IDisposable
             catch (Exception ex)
             {
                 reason = ex is OperationCanceledException ? "the relay stopped answering" : ex.Message;
+                if (LookupFailure(ex) is { } lookup)
+                {
+                    if (!_offlineLogged) AppLog.Write($"Couldn't look up the relay's address: {lookup.Message}");
+                    _offlineLogged = true;
+                    reason = NoInternet;
+                }
                 StateChanged?.Invoke("disconnected: " + reason);
             }
             finally
@@ -439,6 +453,7 @@ public class WsClient : IDisposable
             RelayAddressesBinary = node["binaryTo"] is JsonValue routes &&
                 routes.TryGetValue<bool>(out var yes) && yes;
             _backoffMs = MinBackoffMs; // joined the session: this URL is working
+            _offlineLogged = false;
             StateChanged?.Invoke("connected");
         }
         else if (type == "error")
@@ -450,6 +465,21 @@ public class WsClient : IDisposable
             _lastCloseReason = string.IsNullOrWhiteSpace(message) ? code : $"{code}: {message}";
         }
         JsonReceived?.Invoke(node);
+    }
+
+    /// <summary>The name lookup that failed under a failed connection, if that is what it was.
+    /// ConnectAsync wraps it: "Unable to connect to the remote server" says nothing of why.</summary>
+    internal static System.Net.Sockets.SocketException? LookupFailure(Exception ex)
+    {
+        for (Exception? e = ex; e != null; e = e.InnerException)
+        {
+            if (e is System.Net.Sockets.SocketException
+                {
+                    SocketErrorCode: System.Net.Sockets.SocketError.HostNotFound
+                        or System.Net.Sockets.SocketError.TryAgain or System.Net.Sockets.SocketError.NoData,
+                } lookup) return lookup;
+        }
+        return null;
     }
 
     /// <summary>A field's text, or null if it is missing or not text.</summary>

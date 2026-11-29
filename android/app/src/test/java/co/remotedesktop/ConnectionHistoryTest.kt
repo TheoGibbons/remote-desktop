@@ -221,6 +221,24 @@ class ConnectionHistoryTest {
     }
 
     @Test
+    fun aRelayThatCantBeLookedUpSaysThereIsNoInternet() {
+        val now = ShadowSystem.currentTimeMillis()
+        ConnectionLog.add(ConnectionLog.Entry(ConnectionLog.Kind.FAILED, now - 1_000,
+            ConnectionLog.reasonFor(UnknownHostException("Unable to resolve host \"relay.remote-desktop.co\"")),
+            "UnknownHostException: Unable to resolve host", "Wi-Fi"))
+        connectionField("state").set(ConnectionManager, "disconnected: retrying...")
+        Prefs(context).sessionKey = key
+
+        Robolectric.buildActivity(MainActivity::class.java).setup().also { controller ->
+            assertEquals("No internet connection. It reconnects by itself once you're back online.",
+                controller.get().findViewById<TextView>(R.id.statusSubtitle).text.toString())
+            controller.pause().stop().destroy()
+        }
+        // The history still names what failed.
+        assertEquals("Couldn't look up the relay's address", ConnectionLog.currentProblem()?.reason)
+    }
+
+    @Test
     fun theScreensShowWhyThePhoneIsOffline() {
         val now = ShadowSystem.currentTimeMillis()
         ConnectionLog.add(ConnectionLog.Entry(ConnectionLog.Kind.CONNECTED, now - 60_000, network = "Wi-Fi"))

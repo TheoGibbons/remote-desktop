@@ -190,13 +190,16 @@ class MainActivity : AppCompatActivity() {
 
         val peers = ConnectionManager.peers
         val problem = ConnectionLog.currentProblem()?.reason
+        val retrying = state == "connecting" || state.startsWith("disconnected: retrying")
         val subtitle = when {
             // Why the relay refused, e.g. "session key must be at least 16 characters".
             state == "blocked" -> "Too many join attempts from this network. Retrying automatically."
             state.startsWith("error: ") -> state.removePrefix("error: ").replaceFirstChar { it.uppercase() }
+            // The history keeps the lookup that failed; here it is what that nearly always means.
+            problem == ConnectionLog.NO_ADDRESS && retrying ->
+                "No internet connection. It reconnects by itself once you're back online."
             // This phone's own reason, e.g. "No reply to a ping within 20 s".
-            problem != null && (state == "connecting" || state.startsWith("disconnected: retrying")) ->
-                "$problem. Retrying automatically."
+            problem != null && retrying -> "$problem. Retrying automatically."
             peers.isEmpty() -> "No paired devices online"
             // Each device online gets its own row instead.
             else -> null
