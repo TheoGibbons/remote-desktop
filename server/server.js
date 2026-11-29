@@ -39,6 +39,10 @@ const ADDRESSED = 0x80;
 const RELEASES_URL = process.env.RELEASES_URL ??
   "https://api.github.com/repos/TheoGibbons/remote-desktop/releases/latest";
 const RELEASE_CHECK_MS = Number(process.env.RELEASE_CHECK_MS || 10 * 60_000);
+// A device's "check for updates" has the relay ask GitHub there and then, but
+// not within this long of the last time it asked: GitHub answers an address 60
+// times an hour, and the regular checks take 6 of those.
+const RELEASE_ASK_MIN_MS = Number(process.env.RELEASE_ASK_MIN_MS || 2 * 60_000);
 // A release exists before its files have finished uploading.
 const RELEASE_ASSETS = ["RemoteDesktop-Windows-x64.exe", "RemoteDesktop-Android.apk"];
 const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/;
@@ -189,6 +193,10 @@ function handleMessage(client, data, isBinary, helloTimer) {
   if (!client.sessionHash) {
     if (msg.type !== "hello") return;
     handleHello(client, msg, helloTimer);
+  } else if (msg.type === "check-latest") {
+    // For the relay itself, never passed on. Nothing about it may reject
+    // unhandled: that would end the process, and every session with it.
+    answerReleaseCheck(client).catch(() => {});
   } else {
     relayJson(client, msg);
   }
@@ -263,12 +271,7 @@ function handleHello(client, msg, helloTimer) {
     // Clients address their binary frames only once they see this; an older
     // relay would broadcast an addressed frame that no receiver can read.
     binaryTo: true,
-    // Left out until GitHub has answered.
-    latest: latestVersion ?? undefined,
-    // How many seconds ago GitHub last said so, for "last checked" in the
-    // apps. An age and not a time: the device's clock need not agree with
-    // this one's.
-    latestChecked: latestVersion ? Math.round((Date.now() - latestCheckedAt) / 1000) : undefined,
+    ...latestFields(),
   });
 
   for (const p of peers.values()) {
@@ -402,6 +405,11 @@ let latestVersion = null;
 // When GitHub last answered that it is the newest (Date.now()).
 let latestCheckedAt = 0;
 let lastReleaseProblem = null;
+// When the relay last asked GitHub (Date.now()), and whether GitHub failed to answer.
+let lastReleaseAskAt = 0;
+let lastReleaseFailed = false;
+// The check under way, which devices asking meanwhile wait for instead of asking again.
+let releaseCheck = null;
 
 function tellEveryone(message) {
   for (const peers of sessions.values()) {
@@ -409,8 +417,41 @@ function tellEveryone(message) {
   }
 }
 
-async function checkLatestRelease() {
+/** `latest` and `latestChecked` as `welcome` and `latest-answer` carry them. */
+function latestFields() {
+  return {
+    // Left out until GitHub has answered.
+    latest: latestVersion ?? undefined,
+    // How many seconds ago GitHub last said so, for "last checked" in the
+    // apps. An age and not a time: the device's clock need not agree with
+    // this one's.
+    latestChecked: latestVersion ? Math.round((Date.now() - latestCheckedAt) / 1000) : undefined,
+  };
+}
+
+function checkLatestRelease() {
+  if (!releaseCheck) {
+    lastReleaseAskAt = Date.now();
+    releaseCheck = askGitHub().finally(() => (releaseCheck = null));
+  }
+  return releaseCheck;
+}
+
+/**
+ * A device's "check for updates". GitHub is asked now, unless the relay asked
+ * moments ago, and the device alone is told how things stand. A new release
+ * found this way still goes to every device, as `latest`.
+ */
+async function answerReleaseCheck(client) {
+  if (RELEASES_URL && (releaseCheck || Date.now() - lastReleaseAskAt >= RELEASE_ASK_MIN_MS)) {
+    await checkLatestRelease();
+  }
+  send(client, { type: "latest-answer", ...latestFields(), failed: !RELEASES_URL || lastReleaseFailed || undefined });
+}
+
+async function askGitHub() {
   let problem = null;
+  let failed = false;
   try {
     const res = await fetch(RELEASES_URL, {
       headers: { accept: "application/vnd.github+json", "user-agent": "remote-desktop-relay" },
@@ -439,7 +480,9 @@ async function checkLatestRelease() {
     }
   } catch (e) {
     problem = `check failed: ${e.message}`;
+    failed = true;
   }
+  lastReleaseFailed = failed;
   // Logged once per change, so a long GitHub outage is one line, not one every check.
   if (problem && problem !== lastReleaseProblem) console.log(`[release] ${problem}`);
   lastReleaseProblem = problem;

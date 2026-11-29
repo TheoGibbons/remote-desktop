@@ -16,7 +16,15 @@ let release = {
   tag_name: "v1.2.3",
   assets: [asset("RemoteDesktop-Windows-x64.exe"), asset("RemoteDesktop-Android.apk"), asset("SHA256SUMS.txt")],
 };
+// The relay that answers "check for updates" (4c) asks under /ask/, so its
+// requests can be counted apart from the main relay's, and failed alone.
+let askHits = 0;
+let askGitHubDown = false;
 const github = http.createServer((req, res) => {
+  if (req.url.startsWith("/ask/")) {
+    askHits++;
+    if (askGitHubDown) { res.writeHead(503); return void res.end(); }
+  }
   res.writeHead(200, { "content-type": "application/json" });
   res.end(JSON.stringify(release));
 });
@@ -40,9 +48,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const ok = (name, cond) => results.push([name, !!cond]);
 
-function connect(device, name, key = KEY, uid = undefined, version = undefined) {
+function connect(device, name, key = KEY, uid = undefined, version = undefined, url = URL) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(URL);
+    const ws = new WebSocket(url);
     const client = { ws, msgs: [], bins: [], checks: [], welcome: null, closed: false };
     ws.on("close", () => (client.closed = true));
     ws.on("open", () => ws.send(JSON.stringify({ type: "hello", session: key, device, name, uid, version })));
@@ -324,6 +332,62 @@ async function main() {
   ok("status page shows both versions", /relay v\d+\.\d+\.\d+\nlatest apps v1\.2\.4\n/.test(status));
   for (const c of [oldPc, newPhone, legacy]) c.ws.close();
   await sleep(150);
+
+  // 4c. "Check for updates": a device asks, and the relay asks GitHub there
+  // and then, though not again within RELEASE_ASK_MIN_MS of its last request.
+  // On a relay of its own whose regular check is an hour off, so every
+  // request it makes after starting is one a device caused.
+  const askPort = PORT + 401;
+  const askRelay = spawn(process.execPath, ["server.js"], {
+    env: {
+      ...process.env,
+      PORT: String(askPort),
+      RELEASES_URL: `http://127.0.0.1:${github.address().port}/ask/releases/latest`,
+      RELEASE_CHECK_MS: "3600000",
+      RELEASE_ASK_MIN_MS: "500",
+    },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  let askLog = "";
+  askRelay.stdout.on("data", (d) => (askLog += d));
+  for (let i = 0; i < 50 && !askLog.includes("[release] latest apps are v1.2.4"); i++) await sleep(100);
+  await sleep(600); // past its own first request's RELEASE_ASK_MIN_MS
+  const askUrl = `ws://127.0.0.1:${askPort}/ws`;
+  const asker = await connect("windows", "asking-pc", versionKey, "uid-asking-pc", "1.2.4", askUrl);
+  const bystander = await connect("android", "other-phone", versionKey, "uid-other-phone", "1.2.4", askUrl);
+  const checkForUpdates = async (c) => {
+    const before = c.msgs.length;
+    c.ws.send(JSON.stringify({ type: "check-latest" }));
+    for (let i = 0; i < 60; i++) {
+      const answer = c.msgs.slice(before).find((m) => m.type === "latest-answer");
+      if (answer) return answer;
+      await sleep(50);
+    }
+    return null;
+  };
+  release = { tag_name: "v1.2.6", assets: release.assets };
+  let asked = askHits;
+  const found = await checkForUpdates(asker);
+  ok("checking for updates asks GitHub there and then",
+    askHits === asked + 1 && found?.latest === "1.2.6" && found.latestChecked < 2 && !("failed" in found) && !("from" in found));
+  await sleep(150);
+  ok("a release found that way reaches every device",
+    bystander.msgs.some((m) => m.type === "latest" && m.version === "1.2.6" && !("from" in m)));
+  ok("a check for updates is neither passed on nor answered to other devices",
+    !bystander.msgs.some((m) => m.type === "check-latest" || m.type === "latest-answer"));
+  asked = askHits;
+  const again = await checkForUpdates(asker);
+  ok("asking again at once is answered from the last request, without another",
+    askHits === asked && again?.latest === "1.2.6" && !("failed" in again));
+  askGitHubDown = true;
+  await sleep(600);
+  const down = await checkForUpdates(asker);
+  ok("a check GitHub didn't answer says so, with the release it last named",
+    askHits === asked + 1 && down?.failed === true && down.latest === "1.2.6" && Number.isInteger(down.latestChecked));
+  askGitHubDown = false;
+  ok("the relay stayed up through every check", askRelay.exitCode === null);
+  for (const c of [asker, bystander]) c.ws.close();
+  askRelay.kill();
 
   // 5. Session isolation
   const other = await connect("android", "x", "a-totally-different-key-9999");

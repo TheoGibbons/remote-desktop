@@ -393,6 +393,7 @@ public partial class MainWindow : Window
     /// <param name="checkedAgo">How long ago the relay had it from GitHub, if it said.</param>
     private void OnLatestRelease(string? version, TimeSpan? checkedAgo = null)
     {
+        ForgetUpdateCheckProblem();
         // A development copy stays the build it is. Never hearing of a release
         // also keeps "update now" from a paired device from doing anything.
         if (AppProfile.Name != null) return;
@@ -423,25 +424,41 @@ public partial class MainWindow : Window
     {
         var latest = _updater.Latest;
         var phase = _updater.Target == latest ? _updater.State : Updater.Phase.Idle;
-        string? text = null, button = null;
-        if (latest != null && !_updater.UpdateAvailable) text = Updater.UpToDateText(_updater.CheckedAt);
-        else if (_updater.UpdateAvailable)
+        var newer = _updater.UpdateAvailable;
+        // Beside the version, whether there's a newer one; below, how that's going.
+        string? text = null, detail = null, button = null;
+        var detailBrush = "RdOnSurfaceVariantBrush";
+        if (latest != null && !newer) text = Updater.UpToDateText(_updater.CheckedAt);
+        else if (newer)
         {
-            (text, button) = phase switch
+            text = $"Version {latest} available";
+            (detail, button, detailBrush) = phase switch
             {
-                Updater.Phase.Downloading => ($"Downloading version {latest}…", null),
-                Updater.Phase.Ready => ($"Version {latest} is ready. It installs itself when nobody is using this PC remotely.", "Restart now"),
+                Updater.Phase.Downloading => ("Downloading…", null, detailBrush),
+                Updater.Phase.Ready => ("Installs automatically when nobody is using this PC remotely.", "Update now", "RdGoodBrush"),
                 Updater.Phase.Failed when _updater.FailureIsTemporary =>
-                    ($"Couldn't download version {latest} yet: {_updater.Error} It tries again within the hour.", "Download"),
-                Updater.Phase.Failed => ($"Couldn't update to version {latest}: {_updater.Error}", "Download"),
-                Updater.Phase.Unsupported => ($"Version {latest} is available. {_updater.Error}", "Download"),
-                _ => ($"Version {latest} is available.", null),
+                    ($"Couldn't download it yet: {_updater.Error} It tries again within the hour.", "Download", "RdWarnBrush"),
+                Updater.Phase.Failed => ($"This PC couldn't update itself: {_updater.Error}", "Download", "RdWarnBrush"),
+                Updater.Phase.Unsupported => (_updater.Error, "Download", detailBrush),
+                _ => (null, null, detailBrush),
             };
         }
+        // Nothing newer known: whatever the last check for updates ran into.
+        if (!newer && _updateCheckProblem != null) (detail, detailBrush) = (_updateCheckProblem, "RdWarnBrush");
         UpdateText.Text = text ?? "";
         UpdateText.Visibility = text == null ? Visibility.Collapsed : Visibility.Visible;
+        // A newer version is news; "up to date" stays a quiet caption.
+        UpdateText.FontSize = newer ? 13 : 12;
+        UpdateText.SetResourceReference(TextBlock.ForegroundProperty, newer ? "RdOnSurfaceBrush" : "RdOnSurfaceVariantBrush");
+        UpdateDetail.Text = detail ?? "";
+        UpdateDetail.Visibility = detail == null ? Visibility.Collapsed : Visibility.Visible;
+        UpdateDetail.SetResourceReference(TextBlock.ForegroundProperty, detailBrush);
         UpdateButton.Content = button;
         UpdateButton.Visibility = button == null ? Visibility.Collapsed : Visibility.Visible;
+        // With a newer version known, its own button takes this place.
+        CheckUpdatesButton.Visibility = newer ? Visibility.Collapsed : Visibility.Visible;
+        CheckUpdatesButton.IsEnabled = _updateCheckTimer == null;
+        CheckUpdatesButton.Content = _updateCheckTimer == null ? "Check for updates" : "Checking…";
         ApplySectionVisibility();
 
         // Waiting in the tray, the window can't say so; once per version.
@@ -455,6 +472,54 @@ public partial class MainWindow : Window
         }
     }
 
+    // "Check for updates" asks the relay, which asks GitHub there and then
+    // (or answers from a request it made moments ago) and answers this PC
+    // alone with latest-answer. A new release it finds also comes as latest.
+
+    private static readonly TimeSpan UpdateCheckTimeout = TimeSpan.FromSeconds(30);
+    private const string UpdateCheckOffline = "Can't check for updates while this PC isn't connected.";
+    private const string UpdateCheckFailed = "Couldn't check for updates just now. Try again in a few minutes.";
+    private const string UpdateCheckUnanswered = "No answer from the relay. Try again in a few minutes.";
+
+    /// <summary>Running while the relay's answer is awaited, and gives up on it.</summary>
+    private DispatcherTimer? _updateCheckTimer;
+
+    /// <summary>What the last check for updates ran into, until the relay next says how things stand.</summary>
+    private string? _updateCheckProblem;
+
+    private void CheckUpdates_Click(object sender, RoutedEventArgs e) => CheckForUpdates();
+
+    private void CheckForUpdates()
+    {
+        if (_updateCheckTimer != null) return;
+        if (!_ws.SendToRelay(new JsonObject { ["type"] = "check-latest" }))
+        {
+            EndUpdateCheck(UpdateCheckOffline);
+            return;
+        }
+        _updateCheckProblem = null;
+        _updateCheckTimer = new DispatcherTimer { Interval = UpdateCheckTimeout };
+        _updateCheckTimer.Tick += (_, _) => EndUpdateCheck(UpdateCheckUnanswered);
+        _updateCheckTimer.Start();
+        OnUpdaterChanged();
+    }
+
+    /// <summary>The relay's answer to "check for updates", or why there is none.</summary>
+    private void EndUpdateCheck(string? problem)
+    {
+        _updateCheckTimer?.Stop();
+        _updateCheckTimer = null;
+        _updateCheckProblem = problem;
+        OnUpdaterChanged();
+    }
+
+    private void ForgetUpdateCheckProblem()
+    {
+        if (_updateCheckProblem == null) return;
+        _updateCheckProblem = null;
+        OnUpdaterChanged();
+    }
+
     private void UpdateButton_Click(object sender, RoutedEventArgs e)
     {
         if (!_updater.ReadyToInstall)
@@ -464,9 +529,9 @@ public partial class MainWindow : Window
         }
         // The screen is covered here, so this is someone viewing the PC.
         if (_privacy.IsEnabled && MessageBox.Show(this,
-                "The privacy screen is on. Restarting uncovers this PC's screen for a few seconds, " +
-                "until the new version puts the privacy screen back up.\n\nRestart now anyway?",
-                "Restart to update", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
+                "The privacy screen is on. Updating restarts this app, which uncovers this PC's screen for a few seconds, " +
+                "until the new version puts the privacy screen back up.\n\nUpdate now anyway?",
+                "Update now", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
             != MessageBoxResult.Yes) return;
         InstallUpdate();
     }
@@ -864,6 +929,8 @@ public partial class MainWindow : Window
             // After the cards, which cancel their own downloads.
             _fs.PeerLeft(null, RelayLostError(state));
             RefreshDeviceList();
+            // The relay's answer went with the connection.
+            if (_updateCheckTimer != null) EndUpdateCheck(UpdateCheckOffline);
         }
         // Back on the relay: each window's device is waited for from now.
         else EachLink(link => link.Connected(DateTime.UtcNow));
@@ -1224,7 +1291,8 @@ public partial class MainWindow : Window
         // Only the relay says who is in the session, and its own messages
         // have no sender. From a device, these are a device posing as the
         // relay, whether or not it encrypted them.
-        if (from != null && type is "welcome" or "peer-joined" or "peer-left" or "error" or "latest" or "latest-checked") return;
+        if (from != null && type is "welcome" or "peer-joined" or "peer-left" or "error" or "latest" or "latest-checked"
+                or "latest-answer") return;
 
         switch (type)
         {
@@ -1249,8 +1317,23 @@ public partial class MainWindow : Window
 
             case "latest-checked":
                 // The relay asked GitHub again and there is nothing newer.
-                if (from == null && AppProfile.Name == null) _updater.OnChecked();
+                if (from != null) break;
+                ForgetUpdateCheckProblem();
+                if (AppProfile.Name == null) _updater.OnChecked();
                 break;
+
+            case "latest-answer":
+            {
+                // The relay's answer to this PC's "check for updates": the newest
+                // release as it last had it from GitHub, and whether GitHub failed
+                // to answer this time.
+                if (from != null) break;
+                var answered = ClipboardService.Str(msg["latest"]);
+                OnLatestRelease(answered, SecondsAgo(msg["latestChecked"]));
+                bool failed = msg["failed"] is JsonValue f && f.TryGetValue<bool>(out var didFail) && didFail;
+                EndUpdateCheck(failed || answered == null ? UpdateCheckFailed : null);
+                break;
+            }
 
             case "update-now":
                 // Another device saw this PC is behind and asked it to update now.

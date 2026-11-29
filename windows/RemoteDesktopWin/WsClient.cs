@@ -484,6 +484,16 @@ public class WsClient : IDisposable
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
+    /// <summary>A message for the relay itself, which has to read it, so it is
+    /// not encrypted: such a message carries nothing private. False when not
+    /// on the relay, where it would be dropped.</summary>
+    public bool SendToRelay(JsonObject obj)
+    {
+        if (!IsConnected) return false;
+        EnqueueText(obj);
+        return true;
+    }
+
     /// <summary>Queue a JSON message, encrypted end-to-end. Ordered against
     /// other control messages and file chunks; overtakes queued video.</summary>
     public void SendJson(JsonObject obj)

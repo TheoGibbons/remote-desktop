@@ -1153,6 +1153,39 @@ internal static class PrivacyLifecycleTests
                 if (updater.CheckedAt is not { } seen || seen < DateTime.Now.AddSeconds(-30))
                     throw new Exception("Being told of the newest release did not count as its having been checked for");
                 Console.WriteLine("PASS: \"Up to date\" says when the relay last checked, and only the relay's word moves that on");
+
+                // "Check for updates" asks the relay, which answers this PC
+                // alone. Off the relay the window says it can't; the relay's
+                // answer moves the time on, or says the check failed until the
+                // relay next says how things stand. A device's answer is nothing.
+                var detail = (System.Windows.Controls.TextBlock)host.FindName("UpdateDetail");
+                var check = (System.Windows.Controls.Button)host.FindName("CheckUpdatesButton");
+                void Shows(string? problem, string otherwise)
+                {
+                    bool ok = problem == null
+                        ? detail.Visibility == Visibility.Collapsed
+                        : detail.Visibility == Visibility.Visible && detail.Text.StartsWith(problem);
+                    if (!ok || check.Visibility != Visibility.Visible || !check.IsEnabled)
+                        throw new Exception($"{otherwise}: \"{detail.Text}\" ({detail.Visibility}), button {check.Visibility}/{check.IsEnabled}");
+                }
+                Shows(null, "Up to date, the window does not offer a check for updates");
+                Invoke(host, "CheckForUpdates");
+                Shows("Can't check for updates while this PC isn't connected", "Checking for updates off the relay does not say it can't");
+                SetBacking(updater, "CheckedAt", longAgo);
+                Invoke(host, "OnJson", new JsonObject
+                    { ["type"] = "latest-answer", ["latest"] = updater.CurrentVersion, ["latestChecked"] = 5, ["from"] = "a-device" });
+                if (updater.CheckedAt != longAgo) throw new Exception("A device's answer to a check for updates was taken as the relay's");
+                Invoke(host, "OnJson", new JsonObject
+                    { ["type"] = "latest-answer", ["latest"] = updater.CurrentVersion, ["latestChecked"] = 5 });
+                if (updater.CheckedAt is not { } checkedFor || Math.Abs((DateTime.Now.AddSeconds(-5) - checkedFor).TotalSeconds) > 30)
+                    throw new Exception("The relay's answer to a check for updates did not say when GitHub was last asked");
+                Shows(null, "An answered check for updates still says what went wrong before");
+                Invoke(host, "OnJson", new JsonObject
+                    { ["type"] = "latest-answer", ["latest"] = updater.CurrentVersion, ["latestChecked"] = 700, ["failed"] = true });
+                Shows("Couldn't check for updates just now", "A check for updates GitHub didn't answer does not say so");
+                Invoke(host, "OnJson", new JsonObject { ["type"] = "latest-checked" });
+                Shows(null, "The relay's next check left the failed check for updates on show");
+                Console.WriteLine("PASS: \"Check for updates\" says when it can't, takes only the relay's answer, and says when that answer is a failure");
             }
             const string asker = "update-asker";
             trusted.Add(asker);

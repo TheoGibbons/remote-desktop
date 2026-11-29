@@ -36,6 +36,7 @@ route to one peer; otherwise it is broadcast to all other peers in the session.
 | type    | fields                                   | notes |
 |---------|------------------------------------------|-------|
 | `hello` | `session` (the derived **pairing id**, not the raw key), `device` (`windows`\|`android`), `name`, `uid`?, `version`? | First message after connect. Cleartext. `uid` is a stable random per-install id; when a device reconnects with the same `uid`, the server kicks its stale connection from the session (and broadcasts `peer-left`) so the device is never listed twice. `version` is the app's version, e.g. `1.0.53`; the server passes it on in peer lists so each device can tell when another is behind. |
+| `check-latest` | none                                | "Check for updates". Cleartext, after `welcome`, and never passed on to other devices. The relay asks GitHub there and then, unless it asked within the last 2 minutes (`RELEASE_ASK_MIN_MS`; GitHub answers an address 60 times an hour), and answers the asker alone with `latest-answer`. Relays up to v1.0.70 pass it on to the other devices like any message, which drop it, and never answer. |
 
 ### Server → Client
 
@@ -45,6 +46,7 @@ route to one peer; otherwise it is broadcast to all other peers in the session.
 | `peer-joined` | `peer` `{id, device, name, version?}`  | |
 | `latest`      | `version`                              | A new release is out. Sent to every connected device when the relay first sees it. A device trusts only the relay's own message, which has no `from`. |
 | `latest-checked` | none                                | The relay has asked GitHub again and the newest release is still the one it named. Sent to every connected device after each such check, every 10 minutes, so that an app saying it is up to date can say as of when; a device connected for days would otherwise have heard nothing since it joined. Not sent after a check that failed or that found a release still uploading. Only the relay's own counts, as with `latest`. Relays up to v1.0.69 do not send it, and apps that do not know it ignore it. |
+| `latest-answer` | `latest`?, `latestChecked`?, `failed`? | The answer to this device's `check-latest`, sent to it alone. `latest` and `latestChecked` mean what they do in `welcome`, after the request it just made, or the one it made moments ago. `failed: true` when GitHub didn't answer that request; `latest` is then the release it last named, if any. A new release found this way also goes to every device as `latest`. Only the relay's own counts. |
 | `peer-left`   | `id`                                   | |
 | `error`       | `code`, `message`, `retryAfter`?       | e.g. `rate-limited`, `banned`, `too-many-connections`, `bad-hello`. Connection is closed after. A ban carries `retryAfter`, the seconds until the relay accepts this IP again. |
 
@@ -61,7 +63,10 @@ nothing. Drafts and prereleases are ignored. Versions compare numerically
 No app asks GitHub itself, so "last checked" in an app is the relay's last
 check that GitHub answered: `latestChecked` in `welcome`, then the arrival of
 each `latest-checked` or `latest`. The Windows app shows it beside "Up to
-date". With a relay that does not say, it shows "Up to date" alone.
+date". With a relay that does not say, it shows "Up to date" alone. Its
+"Check for updates" sends `check-latest` and waits 30 seconds for
+`latest-answer`; off the relay, or after a failed or unanswered check, it
+says so until the relay next says how things stand.
 
 - **Windows** downloads the release's exe beside the running one as `.new`. It
   must match the release's `SHA256SUMS.txt`, report that version, and carry a
@@ -74,7 +79,7 @@ date". With a relay that does not say, it shows "Up to date" alone.
   The new copy deletes `.old`. Unsigned development builds never update.
   The privacy screen ends with the app, so a PC with it up never updates by
   itself. When someone says to update anyway (`update-now` with
-  `evenIfPrivate`, or Restart now on the PC), the new copy is also given
+  `evenIfPrivate`, or Update now on the PC), the new copy is also given
   `--privacy` and puts the privacy screen back up as it starts, before it
   connects. The screen is uncovered in between, for a few seconds.
 - **Android** posts one notification per version that opens the APK download in
@@ -1012,7 +1017,8 @@ is not encrypted and has a `from`: a device speaks to another only inside
 `enc`. It takes `from` from the envelope alone, never from inside the
 encrypted message. And it drops `welcome`, `peer-joined`, `peer-left`, `error`
 and `latest` when they come with a `from`, encrypted or not: only the relay
-says who is in the session. The Windows app treats `latest-checked` the same.
+says who is in the session. The Windows app treats `latest-checked` and
+`latest-answer` the same.
 
 **What the relay can still see (metadata):** connection timing/size, IP (for
 rate limiting), the `pairId`, each peer's `device` type and chosen `name`, and
