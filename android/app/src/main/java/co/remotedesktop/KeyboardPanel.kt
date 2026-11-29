@@ -202,8 +202,10 @@ class KeyboardPanel(context: Context) : LinearLayout(context) {
         val oldHeight = (dm.heightPixels * .60f / 8).toInt() - dp(2f)
         controlHeightPx = ((oldHeight.coerceIn(dp(30f), dp(46f)) + dp(2f)) * .75f).roundToInt()
         rowGapPx = dp(if (landscape) 6f else 10f)
+        // Sets the typing rows apart from the desktop keys above them.
+        val typingGapPx = dp(if (landscape) 4f else 8f)
         val typingRows = if (fnLayer) 6 else 4
-        val available = dm.heightPixels * .65f - controlHeightPx * 2 - dp(12f)
+        val available = dm.heightPixels * .65f - controlHeightPx * 2 - typingGapPx - dp(12f)
         keyHeightPx = minOf(dp(if (landscape) 34f else 44f),
             (available / typingRows).toInt() - rowGapPx).coerceAtLeast(dp(24f))
         keyTextSp = if (keyHeightPx < dp(34f)) 20f else if (landscape) 22f else 24f
@@ -214,6 +216,7 @@ class KeyboardPanel(context: Context) : LinearLayout(context) {
         typingLetters.clear()
         addView(buildModifierRow())
         addView(buildNavigationRow())
+        val firstTypingRow = childCount
         if (fnLayer) {
             for (start in listOf(1, 7)) addView(row(*(start until start + 6).map { i ->
                 key("F$i", textSp = 16f, repeatOnHold = true) { emitKeyPress("F$i") }
@@ -221,6 +224,7 @@ class KeyboardPanel(context: Context) : LinearLayout(context) {
         }
         if (symbols) buildSymbols() else buildLetters()
         addView(buildBottomRow())
+        (getChildAt(firstTypingRow).layoutParams as LayoutParams).topMargin = typingGapPx
         refreshModHighlights()
     }
 
