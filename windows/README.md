@@ -41,8 +41,9 @@ To run a build beside the installed app, start a debug build with the
 environment variable `REMOTEDESKTOP_PROFILE` set to a short name, such as `dev`.
 That copy keeps its settings, identity and trusted devices in
 `%AppData%\RemoteDesktopWin-dev`, holds its own instance lock, and joins a
-session as a separate PC. It never registers to start with Windows, updates
-itself or restarts as administrator. Release builds ignore the variable.
+session as a separate PC. It never registers to start with Windows, adds
+itself to File Explorer's menu, updates itself or restarts as administrator.
+Release builds ignore the variable.
 
 Run the deterministic H.264 idle/recovery regression checks from the repository
 root with `dotnet run --project windows/RemoteDesktopWin.Tests`. They exercise
@@ -315,6 +316,24 @@ on their way fail with a **Retry**.
   just that file; **Clear finished** tidies the list. Files still to come from a
   device that goes offline, or from any device when this PC loses the relay,
   fail rather than wait for good.
+- **Send from File Explorer** (under *This Computer*, off until you turn it on)
+  adds **Send to Remote Desktop** to the right-click menu of files, the PC's
+  version of the phone's share sheet. On Windows 11 it is under *Show more
+  options*. Pick files (up to 100 at a time; folders are left out) and choose it:
+  a window lists the devices online, and only one this PC has approved can be
+  chosen. The device files were last sent to is picked for you, or the only one
+  there is. The files go one at a time into that device's Downloads, each counted
+  as sent only once the device says it saved it. A file that fails stops the
+  rest, and **Send remaining files** sends only what didn't arrive. Closing the
+  window while it sends lets the files carry on (Transfers shows them, and a
+  toast says how it went); **Stop sending** stops them. If the app isn't
+  running, choosing it starts the app in the tray with only that window showing.
+  Explorer starts a copy of the app for each file chosen; each hands its file to
+  the copy already running through a request in `%AppData%\RemoteDesktopWin\send-requests`
+  (a folder rather than a pipe, so that it also reaches an app running as
+  administrator), and a request nobody takes within a minute is thrown away. The
+  menu item is a per-user verb under `HKCU\Software\Classes\*\shell`; turning the
+  switch off removes it.
 - **New photos and screenshots from a phone** pop up as a card in the corner of
   the screen, with a preview, for a minute (longer while the pointer rests on
   it). Click it to download them into Downloads, then click again to open the

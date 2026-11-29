@@ -75,6 +75,7 @@ internal static class Program
             CheckFailedWrites(ws, fs, dir, Begin, Chunk, End);
             CheckCancelling(ws, fs, dir, Begin, Chunk, End);
             CheckUploadsThatBreak(dir);
+            CheckSendingFromExplorer(dir);
             CheckCaptureOffers(dir);
             CheckTransfersPerDevice(dir);
             CheckQueuedDownloads(dir);
@@ -678,6 +679,105 @@ internal static class Program
         // fs-get replies don't wait: the device that asked for the file decides what became of it.
         Check(Send(509, awaitSaved: false).State == TransferState.Done && !fs.IsActive(509), "A file asked for is done once sent");
         Console.WriteLine("PASS: uploads fail when the relay or phone goes, and are only sent once the phone saves them");
+    }
+
+    /// <summary>"Send to Remote Desktop" in Explorer: the files go one at a time, each
+    /// sent only once the device saved it, and a failure stops them, like the phone's share sheet.</summary>
+    private static void CheckSendingFromExplorer(string dir)
+    {
+        var ws = new WsClient();
+        var fs = new FsService(ws) { IncomingDir = dir };
+        string Make(string name, int size)
+        {
+            var path = Path.Combine(dir, "explorer-" + name);
+            File.WriteAllBytes(path, new byte[size]);
+            return path;
+        }
+        var a = Make("a.txt", 1);
+        var b = Make("b.txt", 1);
+        var c = Make("c.txt", 1);
+        var big = Make("big.bin", 3 * 256 * 1024);
+
+        var batch = new SendFilesBatch();
+        var refused = batch.Add(new[] { a, b, dir, Path.Combine(dir, "gone.txt"), a.ToUpperInvariant() });
+        Check(refused == 2 && batch.Files.SequenceEqual(new[] { a, b }),
+            "Folders and files that are gone are left out, and a file chosen twice goes once");
+        batch.Add(new[] { c });
+        Check(batch.Files.SequenceEqual(new[] { a, b, c }) && batch.Open, "Files chosen before sending begins join the batch");
+
+        // The phone saves each file as it ends, except the one it can't.
+        var begun = new List<string>();
+        var names = new Dictionary<uint, string>();
+        string? failing = "explorer-b.txt";
+        ws.OnJson = m =>
+        {
+            var type = m["type"]?.GetValue<string>();
+            var id = m["xferId"]?.GetValue<uint>() ?? 0;
+            if (type == "fs-begin")
+            {
+                names[id] = m["name"]!.GetValue<string>();
+                begun.Add(names[id]);
+            }
+            if (type != "fs-end" || m["ok"]?.GetValue<bool>() != true) return;
+            fs.HandleJson(new JsonObject
+            {
+                ["type"] = "fs-saved", ["from"] = "phone", ["xferId"] = (long)id,
+                ["path"] = names[id] == failing ? null : "/storage/emulated/0/Download/" + names[id],
+                ["error"] = names[id] == failing ? "No space left on the phone" : null,
+            }, false);
+        };
+        string? online = "phone";
+        SendFilesBatch.End Send(SendFilesBatch batch) => batch.SendAsync(() => online, fs.NextXferId,
+            (to, file, id) => fs.SendFileAsync(to, file, id, awaitSaved: true), "Galaxy S26").GetAwaiter().GetResult();
+
+        Check(Send(batch) == SendFilesBatch.End.Failed && batch.Sent == 1 && batch.Files.SequenceEqual(new[] { b, c }) &&
+              batch.Error == "No space left on the phone" && !batch.Running,
+            "A file the device couldn't save stops the batch, and waits with the files after it");
+        Check(!batch.Open, "Once a file has gone, files chosen after go to a batch of their own");
+        try
+        {
+            batch.Add(new[] { a });
+            throw new Exception("A batch under way took more files");
+        }
+        catch (InvalidOperationException) { }
+        failing = null;
+        Check(Send(batch) == SendFilesBatch.End.Sent && batch.Sent == 3 && batch.Files.Count == 0 &&
+              begun.SequenceEqual(new[] { "explorer-a.txt", "explorer-b.txt", "explorer-b.txt", "explorer-c.txt" }),
+            "Sending again sends only the files that hadn't arrived");
+
+        begun.Clear();
+        var away = new SendFilesBatch();
+        away.Add(new[] { a });
+        online = null;
+        Check(Send(away) == SendFilesBatch.End.Failed && away.Error == "Galaxy S26 is no longer online" &&
+              away.Files.Count == 1 && begun.Count == 0, "Nothing goes while the device is away");
+        online = "phone";
+
+        // Stopped from its window: the file under way stops, and waits with the rest.
+        var stopped = new SendFilesBatch();
+        stopped.Add(new[] { big, a });
+        var cancelledIds = new List<uint>();
+        ws.OnChunk = n =>
+        {
+            if (n != 1) return;
+            stopped.Cancel(id => { cancelledIds.Add(id); fs.Cancel(id); });
+        };
+        ws.Chunks = 0;
+        Check(Send(stopped) == SendFilesBatch.End.Cancelled && stopped.Files.SequenceEqual(new[] { big, a }) &&
+              stopped.Sent == 0 && cancelledIds.Count == 1 && !fs.IsActive(cancelledIds[0]),
+            "Stopping the batch stops the file under way, and keeps it to send again");
+
+        // Cancelled in the transfers window: that file isn't wanted, the others are.
+        var skipped = new SendFilesBatch();
+        skipped.Add(new[] { big, a });
+        uint? first = null;
+        ws.OnChunk = n => { if (n == 1 && first == null) fs.Cancel(first ??= skipped.Current!.Value); };
+        ws.Chunks = 0;
+        Check(Send(skipped) == SendFilesBatch.End.Sent && skipped.Sent == 1 && skipped.Files.Count == 0,
+            "A file cancelled in the transfers window is dropped, and the rest still go");
+        ws.OnChunk = null;
+        ws.OnJson = null;
+        Console.WriteLine("PASS: files sent from Explorer go one at a time, stop at a failure, and send only the rest again");
     }
 
     // Same listing and expectations as the Android FileExplorerActivityTest.

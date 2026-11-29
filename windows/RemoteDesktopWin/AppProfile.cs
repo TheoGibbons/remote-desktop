@@ -5,8 +5,9 @@ namespace RemoteDesktopWin;
 /// A debug build started with REMOTEDESKTOP_PROFILE=name keeps its settings,
 /// identity and trusted devices in a folder of its own and holds its own
 /// instance lock, so it joins a session as a separate PC. Such a copy also
-/// leaves Windows alone: it never registers to start with Windows, updates
-/// itself or restarts as administrator (see MainWindow). Release builds
+/// leaves Windows alone: it never registers to start with Windows, adds itself
+/// to File Explorer's menu, updates itself or restarts as administrator (see
+/// MainWindow). Release builds
 /// ignore the variable.
 /// </summary>
 internal static class AppProfile

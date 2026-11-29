@@ -8,5 +8,6 @@
   <ItemGroup>
     <Compile Include="../RemoteDesktopWin/SingleInstanceGuard.cs" Link="SingleInstanceGuard.cs" />
     <Compile Include="../RemoteDesktopWin/AppProfile.cs" Link="AppProfile.cs" />
+    <Compile Include="../RemoteDesktopWin/SendFromExplorer.cs" Link="SendFromExplorer.cs" />
   </ItemGroup>
 </Project>

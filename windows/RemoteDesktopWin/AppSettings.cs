@@ -22,6 +22,10 @@ public class AppSettings
     // A FileSort name, kept as text so a bad value can't fail the whole load.
     public string FileBrowserSort { get; set; } = nameof(FileSort.ModifiedDesc);
     public bool FileBrowserFoldersFirst { get; set; }
+    // "Send to Remote Desktop" on the right-click menu of files in Explorer (see ExplorerMenu).
+    public bool ExplorerMenu { get; set; }
+    // The key fingerprint of the device files were last sent to from Explorer, chosen first next time.
+    public string? LastSendTo { get; set; }
     // Stable per-install id so the relay can replace this device's stale
     // connection on reconnect instead of listing it twice.
     public string DeviceUid { get; set; } = Guid.NewGuid().ToString("N");

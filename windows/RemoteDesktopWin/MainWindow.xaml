@@ -152,6 +152,24 @@
                     <TextBox x:Name="DeviceNameBox" Style="{StaticResource RdTextBox}"
                              LostFocus="DeviceName_LostFocus"
                              ToolTip="How this computer appears on paired devices — applied when you leave the field"/>
+
+                    <Border Height="1" Background="{StaticResource RdOutlineBrush}" Margin="0,14,0,12"/>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,10,0">
+                            <TextBlock Text="Send from File Explorer" FontSize="13"
+                                       Foreground="{StaticResource RdOnSurfaceBrush}"/>
+                            <TextBlock Style="{StaticResource RdCaption}" Margin="0,2,0,0"
+                                       Text="Adds “Send to Remote Desktop” to the right-click menu of files. On Windows 11 it's under Show more options."/>
+                        </StackPanel>
+                        <CheckBox Grid.Column="1" x:Name="ExplorerMenuCheck" Style="{StaticResource RdSwitch}"
+                                  Checked="ExplorerMenu_Changed" Unchecked="ExplorerMenu_Changed"
+                                  AutomationProperties.Name="Send from File Explorer"/>
+                    </Grid>
                 </StackPanel>
             </Border>
 

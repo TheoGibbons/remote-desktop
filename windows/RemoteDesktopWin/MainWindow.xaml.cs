@@ -124,6 +124,9 @@ public partial class MainWindow : Window
     private PcViewWindow? _pcView;
     // One per device, so each upload goes to the device its window names.
     private readonly List<FileExplorerWindow> _fileExplorers = new();
+    // "Send to Remote Desktop" in Explorer: each asks where its files go.
+    private readonly List<SendFilesWindow> _sendWindows = new();
+    private SendHandoff? _sendHandoff;
     // Looks once a second, while a window is waiting for its device to come
     // back, whether it has waited long enough (see DeviceLink).
     private readonly DispatcherTimer _linkTimer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -223,6 +226,7 @@ public partial class MainWindow : Window
         StartupCheck.IsChecked = _settings.StartWithWindows;
         AllowStreamCheck.IsChecked = _settings.AllowRemoteControl;
         AllowFilesCheck.IsChecked = _settings.AllowFileAccess;
+        ExplorerMenuCheck.IsChecked = _settings.ExplorerMenu;
         _settingsInitialized = true;
         if (IsElevated())
         {
@@ -237,6 +241,7 @@ public partial class MainWindow : Window
             // and kept from the settings the two would otherwise share.
             Title += $" [{profile}]";
             StartupCheck.IsEnabled = false;
+            ExplorerMenuCheck.IsEnabled = false;
             ElevateButton.IsEnabled = false;
         }
 
@@ -288,7 +293,8 @@ public partial class MainWindow : Window
         // Launched at login (--minimized): come up in the tray, not on screen.
         // App.OnStartup shows the window regardless, so hide it once it's up — and
         // don't let it steal focus from whatever the user is doing meanwhile.
-        if (App.StartMinimized)
+        // Started from Explorer to send files, only the window that sends them shows.
+        if (App.StartMinimized || App.StartedToSend)
         {
             ShowActivated = false;
             Loaded += (_, _) => Hide();
@@ -298,6 +304,8 @@ public partial class MainWindow : Window
         // it may predate --minimized, or point at an exe that has since moved.
         if (_settings.StartWithWindows)
             Task.Run(ApplyStartupRegistration);
+        // And Explorer's menu, for the same reason.
+        if (_settings.ExplorerMenu) ApplyExplorerMenu();
 
         // The copy this one replaced had its privacy screen up when it updated,
         // so it goes straight back up, before any viewer reconnects. Privacy
@@ -675,6 +683,33 @@ public partial class MainWindow : Window
         ApplySectionVisibility();
     }
 
+    private void ExplorerMenu_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_settingsInitialized) return;
+        _settings.ExplorerMenu = ExplorerMenuCheck.IsChecked == true;
+        _settings.Save();
+        if (ApplyExplorerMenu() && _settings.ExplorerMenu)
+            Toast.Show($"Right-click files in File Explorer and choose {ExplorerMenu.Label}.", 6000);
+    }
+
+    /// <summary>Adds "Send to Remote Desktop" to Explorer's menu, pointing at this copy, or takes it away.</summary>
+    /// <returns>Whether that worked.</returns>
+    private bool ApplyExplorerMenu()
+    {
+        // The menu item has one name, and it belongs to the installed app.
+        if (AppProfile.Name != null) return false;
+        try
+        {
+            ExplorerMenu.Apply(_settings.ExplorerMenu, Environment.ProcessPath!, Microsoft.Win32.Registry.CurrentUser);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Toast.Show("Couldn't change File Explorer's menu: " + ex.Message);
+            return false;
+        }
+    }
+
     private void Consent_Changed(object sender, RoutedEventArgs e)
     {
         if (!_settingsInitialized) return;
@@ -833,6 +868,7 @@ public partial class MainWindow : Window
         // Back on the relay: each window's device is waited for from now.
         else EachLink(link => link.Connected(DateTime.UtcNow));
         UpdateStatusCard();
+        foreach (var send in _sendWindows) send.DevicesChanged();
     }
 
     // ---------- windows that are open on a device ----------
@@ -1708,6 +1744,7 @@ public partial class MainWindow : Window
             r => r.Fingerprint ?? r.PeerId);
         DevicesEmptyText.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateStatusCard();
+        foreach (var send in _sendWindows) send.DevicesChanged();
     }
 
     /// <summary>How a device that is online stands with this PC.</summary>
@@ -1894,6 +1931,54 @@ public partial class MainWindow : Window
     }
 
     private void Transfers_Click(object sender, RoutedEventArgs e) => ShowTransfers();
+
+    // ---------- send from Explorer ----------
+
+    /// <summary>
+    /// Sends the files this copy was started with from Explorer, if any, then
+    /// the ones other copies started from Explorer hand over (see SendHandoff).
+    /// Called once the window is up; a test that builds this window doesn't.
+    /// </summary>
+    internal void TakeFilesToSend(string[]? started)
+    {
+        if (started != null) SendFiles(started);
+        _sendHandoff = new SendHandoff(SendHandoff.Folder(AppSettings.StorageDir),
+            files => Dispatcher.BeginInvoke(() => SendFiles(files)));
+        Closed += (_, _) => _sendHandoff.Dispose();
+    }
+
+    /// <summary>
+    /// Files chosen in Explorer. Explorer hands them over a file at a time, so
+    /// they join a window that has not begun sending; once one has, the next
+    /// files get a window of their own.
+    /// </summary>
+    private void SendFiles(string[] files)
+    {
+        if (_sendWindows.FirstOrDefault(w => w.TakesMoreFiles) is { } open)
+        {
+            open.AddFiles(files);
+            open.BringToFront();
+            return;
+        }
+        var window = new SendFilesWindow(_fs, _settings, () => _lastState == "connected", SendTargets,
+            RestoreFromTray, ShowTransfers, files);
+        _sendWindows.Add(window);
+        window.Closed += (_, _) => _sendWindows.Remove(window);
+        window.Show();
+        window.BringToFront();
+    }
+
+    /// <summary>The other devices online, which files can go to once this PC has approved them.</summary>
+    private IReadOnlyList<SendTarget> SendTargets() => DeviceOrder.Sort(
+        _peers.Select(p => new SendTarget(p.Id, _auth.FingerprintOf(p.Id), p.Name, p.Device, StandingOf(p.Id) switch
+        {
+            DeviceActions.Standing.Approved => null,
+            DeviceActions.Standing.Pending => "waiting for your approval",
+            DeviceActions.Standing.Refused => "refused",
+            DeviceActions.Standing.Revoked => "no longer approved",
+            _ => "verifying…",
+        })),
+        t => t.Device, _ => true, t => t.Name, t => t.Identity ?? t.PeerId);
 
     private void ShowTransfers()
     {

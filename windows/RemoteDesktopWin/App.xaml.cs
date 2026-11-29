@@ -32,6 +32,20 @@ public partial class App : Application
         args.Contains(UpdatedSwitch, StringComparer.OrdinalIgnoreCase) &&
         args.Contains(PrivacySwitch, StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Started by "Send to Remote Desktop" in Explorer, with the
+    /// files it was given, or null. The main window stays in the tray, and
+    /// the files open in a window that asks which device they go to.</summary>
+    public static string[]? FilesToSend { get; private set; }
+
+    /// <summary>Started by Explorer to send files, whether they came with this
+    /// copy's own arguments or with a request another copy left for it.</summary>
+    public static bool StartedToSend { get; private set; }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int processId);
+
+    private const int ASFW_ANY = -1;
+
     protected override void OnStartup(StartupEventArgs e)
     {
 #if DEBUG
@@ -56,6 +70,15 @@ public partial class App : Application
             ? TimeSpan.FromSeconds(10)
             : TimeSpan.Zero;
         _instanceGuard = SingleInstanceGuard.TryAcquire(timeout, AppProfile.InstanceLock(AppProfile.Name));
+        var sending = ExplorerMenu.FilesIn(e.Args);
+        StartedToSend = sending != null;
+        if (_instanceGuard == null && sending != null)
+        {
+            if (HandOffFiles(sending)) return;
+            // Carrying on as the app, which finds the request this copy left.
+            sending = null;
+        }
+        FilesToSend = sending;
         if (_instanceGuard == null)
         {
 #if DEBUG
@@ -84,7 +107,7 @@ public partial class App : Application
         Updater.CleanUp(Environment.ProcessPath!);
         AppLog.Start(System.IO.Path.Combine(AppSettings.StorageDir, "app.log"));
         AppLog.Write($"Started version {Updater.RunningVersion}" +
-            (e.Args.Length > 0 ? " with " + string.Join(' ', e.Args) : ""));
+            (e.Args.Length > 0 ? " with " + ExplorerMenu.ForLog(e.Args) : ""));
 
         // Catch any drift from the shared cross-language crypto vectors.
         System.Diagnostics.Debug.Assert(Crypto.SelfTest(), "Crypto self-test failed");
@@ -97,6 +120,42 @@ public partial class App : Application
         var window = new MainWindow();
         window.Show();
         window.WatchForStalls();
+        window.TakeFilesToSend(FilesToSend);
+    }
+
+    /// <summary>
+    /// Gives files Explorer chose to the copy of the app that is running. Explorer
+    /// starts a copy per file, so many may arrive at once, and the first of them
+    /// may be the copy that is still starting up.
+    /// </summary>
+    /// <returns>False if this copy is now to be the app: the one that held the
+    /// lock had gone without taking the request, which this copy will find.</returns>
+    private bool HandOffFiles(string[] files)
+    {
+        var request = SendHandoff.Write(SendHandoff.Folder(AppSettings.StorageDir), files);
+        // Explorer started this copy, so it may bring a window to the front,
+        // and passes that on to the running copy, whose window would otherwise
+        // only flash on the taskbar.
+        AllowSetForegroundWindow(ASFW_ANY);
+        if (SendHandoff.WaitTaken(request, TimeSpan.FromSeconds(10)))
+        {
+            Shutdown();
+            return true;
+        }
+        _instanceGuard = SingleInstanceGuard.TryAcquire(TimeSpan.Zero, AppProfile.InstanceLock(AppProfile.Name));
+        if (_instanceGuard != null) return false;
+        try { System.IO.File.Delete(request); } catch (System.IO.IOException) { }
+#if DEBUG
+        Console.Error.WriteLine("Remote Desktop is running but didn't take the files to send.");
+#else
+        MessageBox.Show(
+            "Remote Desktop is running but didn't answer, so nothing was sent. Open it from the system tray and try again.",
+            "Send to Remote Desktop",
+            MessageBoxButton.OK,
+            MessageBoxImage.Warning);
+#endif
+        Shutdown(1);
+        return true;
     }
 
     protected override void OnExit(ExitEventArgs e)
