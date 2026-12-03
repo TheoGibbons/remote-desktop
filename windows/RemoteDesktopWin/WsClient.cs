@@ -96,9 +96,9 @@ public class WsClient : IDisposable
     /// which almost always means this PC has no internet.</summary>
     public const string NoInternet = "no internet connection";
 
-    // Said once in app.log per spell offline, with Windows' own words; the
-    // window shows NoInternet in their place.
-    private bool _offlineLogged;
+    // app.log's account of losing the relay and getting back. A failed lookup
+    // goes in with Windows' own words; the window shows NoInternet in their place.
+    private readonly RelayLog _log = new(AppLog.Write);
 
     public event Action<JsonNode>? JsonReceived;   // always the decrypted inner message
     public event Action<byte[]>? BinaryReceived;   // decrypted [frameType][payload]
@@ -161,6 +161,7 @@ public class WsClient : IDisposable
     {
         _running = false;
         _cts?.Cancel();
+        _log.Reset();
         CloseOutbox();
         try { _ws?.Dispose(); } catch { }
         _ws = null;
@@ -205,6 +206,8 @@ public class WsClient : IDisposable
         while (_running && !ct.IsCancellationRequested)
         {
             var reason = "connection closed";
+            string? logged = null;      // for app.log, where it says more than the window does
+            string? failedLookup = null;
             try
             {
                 StateChanged?.Invoke("connecting");
@@ -249,10 +252,13 @@ public class WsClient : IDisposable
             catch (Exception ex)
             {
                 reason = ex is OperationCanceledException ? "the relay stopped answering" : ex.Message;
+                logged = RelayLog.Detail(ex, reason);
+                // The relay says why before it hangs up, and a hang-up that
+                // then arrives as an error would leave that out.
+                if (_lastCloseReason is { } told) logged = $"{told}; then {logged}";
                 if (LookupFailure(ex) is { } lookup)
                 {
-                    if (!_offlineLogged) AppLog.Write($"Couldn't look up the relay's address: {lookup.Message}");
-                    _offlineLogged = true;
+                    failedLookup = $"Couldn't look up the relay's address: {lookup.Message}";
                     reason = NoInternet;
                 }
                 StateChanged?.Invoke("disconnected: " + reason);
@@ -267,6 +273,10 @@ public class WsClient : IDisposable
             }
 
             if (!_running) break;
+            // Stop() ends a connection too, and the loop it ended still gets
+            // here when Start() has already set _running again. Only a
+            // connection nobody ended goes into the log.
+            if (!ct.IsCancellationRequested) _log.Ended(DateTime.UtcNow, logged ?? reason, failedLookup);
             StateChanged?.Invoke($"disconnected: {reason} — retrying in {_backoffMs / 1000}s");
             try { await Task.Delay(_backoffMs, ct); } catch { break; }
             _backoffMs = Math.Min(_backoffMs * 2, MaxBackoffMs);
@@ -453,7 +463,7 @@ public class WsClient : IDisposable
             RelayAddressesBinary = node["binaryTo"] is JsonValue routes &&
                 routes.TryGetValue<bool>(out var yes) && yes;
             _backoffMs = MinBackoffMs; // joined the session: this URL is working
-            _offlineLogged = false;
+            _log.Joined(DateTime.UtcNow);
             StateChanged?.Invoke("connected");
         }
         else if (type == "error")

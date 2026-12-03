@@ -5,10 +5,11 @@ namespace RemoteDesktopWin;
 
 /// <summary>
 /// The app's own record of what went wrong with it, for whoever looks into it
-/// afterwards: app.log beside settings.json, a line when the app starts and a
-/// few when its window stops keeping up (see <see cref="UiWatchdog"/>). Until
-/// this there was nothing: a PC that could not be reached for an evening left
-/// no trace of why.
+/// afterwards: app.log beside settings.json, a line when the app starts, a
+/// few when its window stops keeping up (see <see cref="UiWatchdog"/>), and
+/// one when it loses the relay or gets back (see <see cref="RelayLog"/>).
+/// Until this there was nothing: a PC that could not be reached for an
+/// evening left no trace of why.
 ///
 /// It says what happened and when, never what was in a message.
 ///

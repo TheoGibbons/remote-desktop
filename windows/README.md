@@ -405,3 +405,10 @@ on their way fail with a **Retry**.
   An approved device viewing the PC can ask for the PC's own account of
   itself, which the Android viewer's **Stats → Export** includes: that is
   answered off the window thread, so it still comes when nothing else does.
+- **When the PC drops off the relay.** The same `app.log` gets a line when
+  the PC loses the relay, with how long it had been on it and why: the relay
+  stopped answering pings, the connection was reset, or the relay closed it
+  and what it said. While the PC is off the relay, each different reason a
+  try to connect fails is logged once (the first five), and so is the moment
+  it is back, with how long it was off and how many tries failed. A
+  connection the app ended itself, on Exit or new settings, is not logged.
