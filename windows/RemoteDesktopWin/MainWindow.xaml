@@ -262,10 +262,6 @@
                 </StackPanel>
             </Border>
 
-            <Button x:Name="MoreButton" Style="{StaticResource RdTextButton}" HorizontalAlignment="Center"
-                    Margin="0,10,0,0" Visibility="Collapsed" Click="More_Click" Content="Show more settings"
-                    ToolTip="Show the session ID and this computer's settings"/>
-
             <Grid Margin="4,10,0,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -304,6 +300,10 @@
                             ToolTip="Ask the relay to look for a newer version now"/>
                 </Grid>
             </Border>
+
+            <Button x:Name="MoreButton" Style="{StaticResource RdTextButton}" HorizontalAlignment="Center"
+                    Margin="0,10,0,0" Visibility="Collapsed" Click="More_Click" Content="Show more settings"
+                    ToolTip="Show the session ID and this computer's settings"/>
         </StackPanel>
     </ScrollViewer>
 </Window>
