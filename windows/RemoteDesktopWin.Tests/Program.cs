@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.Reflection;
 using System.Text.Json.Nodes;
@@ -12,6 +13,7 @@ internal static class Program
         CheckFrameMailbox();
         CheckViewport();
         CheckFullScreenKeys();
+        CheckOwnPriority();
         StallChecks.Run();
 
         var ws = new WsClient();
@@ -194,6 +196,41 @@ internal static class Program
             if (FullScreenKeys.Takes(vk, alt, ctrl) != code)
                 throw new Exception($"Key 0x{vk:X2} (alt {alt}, ctrl {ctrl}) taken as {FullScreenKeys.Takes(vk, alt, ctrl) ?? "nothing"}, expected {code ?? "nothing"}");
         Console.WriteLine("PASS: full screen takes the Windows key, Alt+Tab, Alt+Esc and Ctrl+Esc from Windows, and nothing else");
+    }
+
+    /// <summary>
+    /// The test process puts itself where Task Scheduler starts the app, which
+    /// is where the installed app runs on a PC it starts with: below normal
+    /// for the processor, low for the disk, memory 2 of 5.
+    /// </summary>
+    private static void CheckOwnPriority()
+    {
+        var ordinary = new OwnPriority.Standing(ProcessPriorityClass.Normal, OwnPriority.NormalDisk, OwnPriority.NormalMemory);
+        try
+        {
+            var asTask = new OwnPriority.Standing(ProcessPriorityClass.BelowNormal, 1, 2);
+            OwnPriority.Set(asTask);
+            if (OwnPriority.Read() != asTask)
+                throw new Exception("The test could not put itself where Task Scheduler starts a task: " + OwnPriority.Read());
+            string? said = OwnPriority.Restore();
+            if (OwnPriority.Read() != ordinary) throw new Exception("Started as a task, the app was left at " + OwnPriority.Read());
+            if (said == null || !said.Contains("processor below normal, disk low, memory 2 of 5") || !said.EndsWith("Now normal."))
+                throw new Exception("What was found and done was not said for the log: " + said);
+            if (OwnPriority.Restore() != null) throw new Exception("An app at normal priority was said to have been raised");
+            Console.WriteLine("PASS: started as Task Scheduler starts it, the app puts its processor, disk and memory priority back to normal, and says so once");
+
+            // Only one of the three low: the others are not touched or blamed.
+            OwnPriority.Set(ordinary with { Disk = 1 });
+            said = OwnPriority.Restore();
+            if (OwnPriority.Read() != ordinary || said == null || !said.Contains("processor normal, disk low, memory 5 of 5"))
+                throw new Exception("A low disk priority alone was not put right: " + said);
+
+            OwnPriority.Set(ordinary with { Processor = ProcessPriorityClass.AboveNormal });
+            if (OwnPriority.Restore() != null || OwnPriority.Read().Processor != ProcessPriorityClass.AboveNormal)
+                throw new Exception("A priority set higher on purpose was not left alone");
+            Console.WriteLine("PASS: one low priority is raised by itself, and a priority somebody set higher is left alone");
+        }
+        finally { OwnPriority.Set(ordinary); }
     }
 
     private static async Task ExpectFrame(WsClient ws, bool keyframe, int timeoutMs = 2_000)

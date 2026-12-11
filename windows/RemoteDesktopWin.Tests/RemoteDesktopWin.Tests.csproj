@@ -20,5 +20,7 @@
     <Compile Include="../RemoteDesktopWin/RemoteInputQueue.cs" Link="RemoteInputQueue.cs" />
     <Compile Include="../RemoteDesktopWin/UiWatchdog.cs" Link="UiWatchdog.cs" />
     <Compile Include="../RemoteDesktopWin/HostReport.cs" Link="HostReport.cs" />
+    <!-- The app undoing the low priority Task Scheduler starts it at. -->
+    <Compile Include="../RemoteDesktopWin/OwnPriority.cs" Link="OwnPriority.cs" />
   </ItemGroup>
 </Project>

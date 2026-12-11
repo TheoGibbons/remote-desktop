@@ -60,6 +60,9 @@ public partial class App : Application
             return;
         }
 #endif
+        // First, and in the helper copies too: the one that saves the app's
+        // memory holds the whole app still until it is done.
+        string? priority = OwnPriority.Restore();
         if (PrivacyCursorGuard.TryRun(e.Args) || StallDump.TryRun(e.Args))
         {
             Shutdown();
@@ -108,6 +111,7 @@ public partial class App : Application
         AppLog.Start(System.IO.Path.Combine(AppSettings.StorageDir, "app.log"));
         AppLog.Write($"Started version {Updater.RunningVersion}" +
             (e.Args.Length > 0 ? " with " + ExplorerMenu.ForLog(e.Args) : ""));
+        if (priority != null) AppLog.Write(priority);
 
         // Catch any drift from the shared cross-language crypto vectors.
         System.Diagnostics.Debug.Assert(Crypto.SelfTest(), "Crypto self-test failed");
