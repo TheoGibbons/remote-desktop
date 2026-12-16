@@ -4,8 +4,15 @@ Remote Desktop pairs your own devices over one small WebSocket protocol so you c
 control a Windows PC from Android, control Android from Windows, control one PC from
 another, and move files in any of those directions — configured once with a shared
 session key, with no login, no token expiry and no re-authentication after updates.
-This repository holds the always-on relay server, the public download site, and both
-client apps.
+
+## Download
+
+- [Latest release](https://github.com/TheoGibbons/remote-desktop/releases/latest) — the Windows app (.exe) and the Android app (.apk)
+- [www.remote-desktop.co](https://www.remote-desktop.co/) — the download site
+
+## Repo
+
+https://github.com/TheoGibbons/remote-desktop
 
 ## Deploying to LIVE
 
@@ -203,7 +210,8 @@ the deploy script therefore takes effect from the deploy after the one that ship
 
 ## What it is
 
-Three components share one small WebSocket protocol ([PROTOCOL.md](PROTOCOL.md)):
+This repository holds the always-on relay server, the public download site, and both
+client apps. Three components share one small WebSocket protocol ([PROTOCOL.md](PROTOCOL.md)):
 
 | Component | Folder | Tech | Role |
 |-----------|--------|------|------|
