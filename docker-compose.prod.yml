@@ -12,3 +12,20 @@ services:
       traefik.http.routers.remote-desktop-site.entrypoints: websecure
       traefik.http.routers.remote-desktop-site.tls: 'true'
       traefik.http.routers.remote-desktop-site.tls.certresolver: letsencrypt
+
+      # The bare domain is a second router whose only job is a permanent
+      # redirect to SITE_HOST, path and query kept. A second Host() in the rule
+      # above would serve the site on both names instead. It needs its own
+      # certificate, so APEX_HOST's DNS record must already point here.
+      traefik.http.routers.remote-desktop-site-apex.rule: 'Host(`${APEX_HOST:?Set APEX_HOST in the environment file}`)'
+      traefik.http.routers.remote-desktop-site-apex.entrypoints: websecure
+      traefik.http.routers.remote-desktop-site-apex.tls: 'true'
+      traefik.http.routers.remote-desktop-site-apex.tls.certresolver: letsencrypt
+      traefik.http.routers.remote-desktop-site-apex.middlewares: remote-desktop-site-apex
+      # Never reached, because the middleware redirects every request, but a
+      # router without a service is a configuration error.
+      traefik.http.routers.remote-desktop-site-apex.service: remote-desktop-site
+      # $${1} is a literal ${1} for Traefik: Compose eats a single $.
+      traefik.http.middlewares.remote-desktop-site-apex.redirectregex.regex: '^https?://[^/]+/(.*)'
+      traefik.http.middlewares.remote-desktop-site-apex.redirectregex.replacement: 'https://${SITE_HOST:?Set SITE_HOST in the environment file}/$${1}'
+      traefik.http.middlewares.remote-desktop-site-apex.redirectregex.permanent: 'true'
