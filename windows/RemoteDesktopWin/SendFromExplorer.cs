@@ -69,11 +69,13 @@ internal static class ExplorerMenu
 /// <summary>
 /// How a copy of the app that Explorer started hands its files to the copy
 /// that is running: a request file in the app's own folder under %AppData%,
-/// which the running copy watches, takes and deletes. A folder rather than a
+/// which the running copy watches, takes and deletes. A request with no files
+/// asks the running copy to show its window: the app was started again, from
+/// a pinned icon, the Start menu or the exe itself. A folder rather than a
 /// pipe or a window message, because the running copy may be elevated, which
-/// shuts the copy Explorer starts out of both, and the folder is the user's
-/// alone. A request that waited longer than <see cref="MaxAge"/> is thrown
-/// away unread: whoever chose those files is not waiting for them any more.
+/// shuts a copy Explorer or a click starts out of both, and the folder is the
+/// user's alone. A request that waited longer than <see cref="MaxAge"/> is
+/// thrown away unread: whoever asked is not waiting any more.
 /// </summary>
 internal sealed class SendHandoff : IDisposable
 {
@@ -109,7 +111,8 @@ internal sealed class SendHandoff : IDisposable
     }
 
     /// <summary>Takes every request waiting, oldest first, and deletes it.</summary>
-    /// <returns>Each request's files, in the order they were given.</returns>
+    /// <returns>Each request's files, in the order they were given: none for a
+    /// request to show the window.</returns>
     internal static List<string[]> TakeAll(string folder, DateTime nowUtc)
     {
         var taken = new List<string[]>();
@@ -123,7 +126,7 @@ internal sealed class SendHandoff : IDisposable
                 var fresh = nowUtc - request.LastWriteTimeUtc < MaxAge;
                 var files = fresh ? File.ReadAllLines(request.FullName, Encoding.UTF8) : null;
                 request.Delete();
-                if (files?.Where(f => f.Length > 0).ToArray() is { Length: > 0 } given) taken.Add(given);
+                if (files != null) taken.Add(files.Where(f => f.Length > 0).ToArray());
             }
             catch (IOException) { } // deleted meanwhile, or still being moved: the next look has it
             catch (UnauthorizedAccessException) { }
@@ -145,7 +148,7 @@ internal sealed class SendHandoff : IDisposable
     private readonly object _taking = new();
 
     /// <summary>Takes what is waiting now, then each request as it comes.</summary>
-    /// <param name="received">Told each request's files, on a pool thread.</param>
+    /// <param name="received">Told each request's files, none to show the window, on a pool thread.</param>
     internal SendHandoff(string folder, Action<string[]> received)
     {
         _folder = folder;

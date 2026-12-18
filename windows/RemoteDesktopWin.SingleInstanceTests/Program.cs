@@ -179,6 +179,11 @@ internal static class Program
                 Expect(SendHandoff.WaitTaken(request, TimeSpan.FromSeconds(5)), "A new request is taken while the app runs");
                 Expect(received.TryTake(out var files, 5000) && files.SequenceEqual(new[] { @"E:\photo.jpg" }),
                     "And its files reach the app");
+                // The app started again, from a pinned icon or the Start menu.
+                var show = SendHandoff.Write(folder, Array.Empty<string>());
+                Expect(SendHandoff.WaitTaken(show, TimeSpan.FromSeconds(5)), "A request to show the window is taken");
+                Expect(received.TryTake(out var none, 5000) && none.Length == 0,
+                    "And reaches the app with no files, which shows its window");
                 // Explorer starts a copy per file, all at once.
                 var many = Enumerable.Range(0, 40).Select(i => Task.Run(() =>
                     SendHandoff.Write(folder, new[] { $@"F:\{i}.jpg" }))).ToArray();

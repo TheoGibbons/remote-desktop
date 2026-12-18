@@ -77,33 +77,50 @@ public partial class App : Application
         StartedToSend = sending != null;
         if (_instanceGuard == null && sending != null)
         {
-            if (HandOffFiles(sending)) return;
+            if (HandOff(sending)) return;
             // Carrying on as the app, which finds the request this copy left.
             sending = null;
         }
         FilesToSend = sending;
-        if (_instanceGuard == null)
-        {
-#if DEBUG
-            // A debug build is started by scripts as often as by hand, and a
-            // box would land on the screen of whoever is using the installed
-            // app. Say it where a script can read it.
-            Console.Error.WriteLine("Remote Desktop is already running: another copy holds " +
-                AppProfile.InstanceLock(AppProfile.Name) + ".");
-#else
-            MessageBox.Show(
-                "Remote Desktop is already running. Open it from the system tray, or exit the existing instance before starting it again.",
-                "Remote Desktop is already running",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
-#endif
-            Shutdown(1);
-            return;
-        }
-
         StartMinimized = e.Args.Any(a =>
             a.Equals(MinimizedSwitch, StringComparison.OrdinalIgnoreCase) ||
             a.Equals("/minimized", StringComparison.OrdinalIgnoreCase));
+        if (_instanceGuard == null)
+        {
+            bool restarting = timeout > TimeSpan.Zero;
+            if (!restarting && StartMinimized)
+            {
+                // Started with Windows while already running: nobody asked for anything.
+                Shutdown();
+                return;
+            }
+            if (!restarting && ShowsRunningCopy)
+            {
+                // Started again, from a pinned icon, the Start menu or the exe
+                // itself: the copy that is running shows its window instead.
+                if (HandOff([])) return;
+                // The copy that held the lock had gone, and this one is the app now.
+            }
+            else
+            {
+#if DEBUG
+                // A debug build is started by scripts as often as by hand, and a
+                // box would land on the screen of whoever is using the installed
+                // app. Say it where a script can read it.
+                Console.Error.WriteLine("Remote Desktop is already running: another copy holds " +
+                    AppProfile.InstanceLock(AppProfile.Name) + ".");
+#else
+                MessageBox.Show(
+                    "Remote Desktop is already running. Open it from the system tray, or exit the existing instance before starting it again.",
+                    "Remote Desktop is already running",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+#endif
+                Shutdown(1);
+                return;
+            }
+        }
+
         JustUpdated = e.Args.Contains(UpdatedSwitch, StringComparer.OrdinalIgnoreCase);
         RestorePrivacy = RestoresPrivacy(e.Args);
         // The copy this one replaced, once it has exited.
@@ -128,33 +145,53 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Gives files Explorer chose to the copy of the app that is running. Explorer
-    /// starts a copy per file, so many may arrive at once, and the first of them
-    /// may be the copy that is still starting up.
+    /// Whether a copy started while another runs asks that one to show its
+    /// window. A debug build without a profile shares the installed app's lock,
+    /// and one a script starts must not bring the user's window up.
+    /// </summary>
+    private static bool ShowsRunningCopy =>
+#if DEBUG
+        AppProfile.Name != null;
+#else
+        true;
+#endif
+
+    /// <summary>
+    /// Gives the copy of the app that is running files Explorer chose, or with
+    /// none asks it to show its window. Explorer starts a copy per file, so many
+    /// may arrive at once, and the first of them may be the copy that is still
+    /// starting up.
     /// </summary>
     /// <returns>False if this copy is now to be the app: the one that held the
-    /// lock had gone without taking the request, which this copy will find.</returns>
-    private bool HandOffFiles(string[] files)
+    /// lock had gone without taking the request.</returns>
+    private bool HandOff(string[] files)
     {
-        var request = SendHandoff.Write(SendHandoff.Folder(AppSettings.StorageDir), files);
-        // Explorer started this copy, so it may bring a window to the front,
-        // and passes that on to the running copy, whose window would otherwise
-        // only flash on the taskbar.
+        // Explorer or a click started this copy, so it may bring a window to the
+        // front, and passes that on to the running copy, whose window would
+        // otherwise only flash on the taskbar. Before the request, which the
+        // running copy may act on at once.
         AllowSetForegroundWindow(ASFW_ANY);
+        var request = SendHandoff.Write(SendHandoff.Folder(AppSettings.StorageDir), files);
         if (SendHandoff.WaitTaken(request, TimeSpan.FromSeconds(10)))
         {
             Shutdown();
             return true;
         }
         _instanceGuard = SingleInstanceGuard.TryAcquire(TimeSpan.Zero, AppProfile.InstanceLock(AppProfile.Name));
+        // Now the app, this copy finds files left for it and sends them. Its
+        // window opens without being asked.
+        if (_instanceGuard == null || files.Length == 0)
+        {
+            try { System.IO.File.Delete(request); } catch (System.IO.IOException) { }
+        }
         if (_instanceGuard != null) return false;
-        try { System.IO.File.Delete(request); } catch (System.IO.IOException) { }
 #if DEBUG
-        Console.Error.WriteLine("Remote Desktop is running but didn't take the files to send.");
+        Console.Error.WriteLine("Remote Desktop is running but didn't take the request.");
 #else
-        MessageBox.Show(
-            "Remote Desktop is running but didn't answer, so nothing was sent. Open it from the system tray and try again.",
-            "Send to Remote Desktop",
+        MessageBox.Show(files.Length > 0
+                ? "Remote Desktop is running but didn't answer, so nothing was sent. Open it from the system tray and try again."
+                : "Remote Desktop is running but didn't answer. Open it from the system tray, or exit it there and start it again.",
+            files.Length > 0 ? "Send to Remote Desktop" : "Remote Desktop",
             MessageBoxButton.OK,
             MessageBoxImage.Warning);
 #endif

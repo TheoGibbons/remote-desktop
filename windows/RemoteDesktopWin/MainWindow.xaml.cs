@@ -356,7 +356,8 @@ public partial class MainWindow : Window
     private void RestoreFromTray()
     {
         Show();
-        WindowState = WindowState.Normal;
+        // Left maximized if it was: the Start menu asks for a window already up.
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
     }
 
@@ -2025,14 +2026,19 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// Sends the files this copy was started with from Explorer, if any, then
-    /// the ones other copies started from Explorer hand over (see SendHandoff).
+    /// the ones other copies started from Explorer hand over (see SendHandoff),
+    /// and shows this window when the app is started again.
     /// Called once the window is up; a test that builds this window doesn't.
     /// </summary>
     internal void TakeFilesToSend(string[]? started)
     {
         if (started != null) SendFiles(started);
         _sendHandoff = new SendHandoff(SendHandoff.Folder(AppSettings.StorageDir),
-            files => Dispatcher.BeginInvoke(() => SendFiles(files)));
+            files => Dispatcher.BeginInvoke(() =>
+            {
+                if (files.Length == 0) RestoreFromTray();
+                else SendFiles(files);
+            }));
         Closed += (_, _) => _sendHandoff.Dispose();
     }
 

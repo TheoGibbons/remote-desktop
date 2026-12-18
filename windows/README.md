@@ -56,7 +56,8 @@ itself. They take about 11 seconds and do not require a relay or GPU encoder.
 
 Run `dotnet run --project windows/RemoteDesktopWin.SingleInstanceTests` for
 cross-process checks of duplicate-launch rejection, normal shutdown, restart
-handoff, and recovery after a crash, and that a `REMOTEDESKTOP_PROFILE` copy
+handoff, recovery after a crash, the requests a second copy leaves for the one
+running (files to send, or the window), and that a `REMOTEDESKTOP_PROFILE` copy
 gets a lock and data folder of its own. These checks use an isolated lock and do
 not launch the UI or connect to a relay.
 
@@ -157,8 +158,10 @@ The cursor check briefly blanks standard pointer shapes and restores them.
 ## First-run setup (once)
 
 Only one app instance can run per Windows session, including while it is hidden
-in the tray. Launching another copy shows an error and exits. Open the existing
-app from its tray icon, or choose **Exit** there before launching it again.
+in the tray. Starting it again, from a pinned taskbar or Start icon or the exe
+itself, brings up the window of the copy already running instead, so pinning
+the app works. A copy started with Windows (`--minimized`) while one runs just
+exits.
 
 1. Launch the app.
 2. Click **Generate** to create a session key (or paste the one from your phone).
@@ -331,7 +334,9 @@ on their way fail with a **Retry**.
   Explorer starts a copy of the app for each file chosen; each hands its file to
   the copy already running through a request in `%AppData%\RemoteDesktopWin\send-requests`
   (a folder rather than a pipe, so that it also reaches an app running as
-  administrator), and a request nobody takes within a minute is thrown away. The
+  administrator), and a request nobody takes within a minute is thrown away. A
+  copy started again without files leaves a request with none, which asks for
+  the window. The
   menu item is a per-user verb under `HKCU\Software\Classes\*\shell`; turning the
   switch off removes it.
 - **New photos and screenshots from a phone** pop up as a card in the corner of
