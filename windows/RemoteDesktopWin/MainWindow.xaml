@@ -8,7 +8,9 @@
         <BooleanToVisibilityConverter x:Key="BoolToVis"/>
     </Window.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <!-- No focus rectangle: it would outline the whole window. -->
+    <ScrollViewer x:Name="ContentScroller" VerticalScrollBarVisibility="Auto" FocusVisualStyle="{x:Null}"
+                  ScrollChanged="ContentScroller_ScrollChanged">
         <StackPanel Margin="18" MaxWidth="700">
 
             <!-- ============ Session ID card ============ -->

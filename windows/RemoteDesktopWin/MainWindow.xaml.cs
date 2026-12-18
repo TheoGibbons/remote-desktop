@@ -118,6 +118,10 @@ public partial class MainWindow : Window
     private bool _extrasShown;
     private bool _accessExpanded;
     private bool _simpleSized; // window is currently shrunk to the simple view
+    private bool _simpleHeightChosen; // and the user has since dragged its edge
+    private bool _fullHeightOwed; // the full layout came back while maximized
+    // Long device lists scroll instead of growing the simple view off-screen.
+    private const double SimpleViewMaxHeight = 800;
 
     private readonly List<Peer> _peers = new();
     private volatile PhoneViewWindow? _phoneView;   // read by the phone feed's thread too
@@ -289,6 +293,16 @@ public partial class MainWindow : Window
         // Closing the window hides to the tray so paired devices can still
         // connect; the session only ends via the tray's Exit.
         Closing += OnClosingToTray;
+        // Back from maximized, the window takes the height of the layout it shows now.
+        StateChanged += (_, _) =>
+        {
+            if (WindowState != WindowState.Normal) return;
+            if (_fullHeightOwed && !_simpleSized) Height = 800;
+            _fullHeightOwed = false;
+            FitSimpleView();
+        };
+        SourceInitialized += (_, _) => System.Windows.Interop.HwndSource
+            .FromHwnd(new System.Windows.Interop.WindowInteropHelper(this).Handle).AddHook(NoteResizeByHand);
 
         // Launched at login (--minimized): come up in the tray, not on screen.
         // App.OnStartup shows the window regardless, so hide it once it's up — and
@@ -1069,20 +1083,50 @@ public partial class MainWindow : Window
         if (simple != _simpleSized)
         {
             _simpleSized = simple;
+            _simpleHeightChosen = false;
+            _fullHeightOwed = false;
             if (simple)
             {
                 MinHeight = 240;
-                MaxHeight = 800; // long device lists scroll instead of growing off-screen
-                SizeToContent = SizeToContent.Height;
+                FitSimpleView();
             }
             else
             {
-                SizeToContent = SizeToContent.Manual;
                 MinHeight = 600;
-                MaxHeight = double.PositiveInfinity;
-                Height = 800;
+                if (WindowState == WindowState.Normal) Height = 800;
+                else _fullHeightOwed = true;
             }
         }
+    }
+
+    /// <summary>
+    /// Fits the simple view's height to what it shows, up to <see cref="SimpleViewMaxHeight"/>,
+    /// while the window is neither maximized nor sized by hand. Not with
+    /// SizeToContent and MaxHeight: WPF holds a maximized window to both, so it
+    /// covered only the top of the screen.
+    /// </summary>
+    private void FitSimpleView()
+    {
+        if (!_simpleSized || _simpleHeightChosen || WindowState != WindowState.Normal) return;
+        // Not laid out yet: the first layout reports the content's height.
+        if (ContentScroller.ActualHeight == 0) return;
+        double frame = ActualHeight - ContentScroller.ActualHeight;
+        Height = Math.Clamp(ContentScroller.ExtentHeight + frame, MinHeight, SimpleViewMaxHeight);
+    }
+
+    // The content's height changes as cards and device rows come and go.
+    private void ContentScroller_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (e.ExtentHeightChange != 0) FitSimpleView();
+    }
+
+    // WM_SIZING comes only while the user drags an edge of the window: the
+    // height they give the simple view then stays, as it did under SizeToContent.
+    private IntPtr NoteResizeByHand(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int WM_SIZING = 0x0214;
+        if (msg == WM_SIZING && _simpleSized) _simpleHeightChosen = true;
+        return IntPtr.Zero;
     }
 
     private void AccessToggle_Click(object sender, RoutedEventArgs e)
