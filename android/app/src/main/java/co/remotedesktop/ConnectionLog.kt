@@ -42,6 +42,12 @@ object ConnectionLog {
         NETWORK,
         /** Pictures that were going out as video went back to JPEGs; the reason says why. Nothing about the connection. */
         VIDEO,
+        /**
+         * A spell of slow or missing replies from a device this phone was
+         * viewing, with the relay connection still up (LinkTrouble). [Entry.atMs]
+         * is when it began, the reason says how bad it got.
+         */
+        LINK,
     }
 
     data class Entry(
@@ -86,7 +92,7 @@ object ConnectionLog {
 
     /** The most recent drop or failed attempt, unless a connection has succeeded since. */
     @Synchronized
-    fun currentProblem(): Entry? = entries.lastOrNull { it.kind != Kind.NETWORK && it.kind != Kind.VIDEO }
+    fun currentProblem(): Entry? = entries.lastOrNull { it.kind != Kind.NETWORK && it.kind != Kind.VIDEO && it.kind != Kind.LINK }
         ?.takeIf { it.kind == Kind.LOST || it.kind == Kind.FAILED }
 
     /** The most recent drop or failed attempt, however long ago. */
@@ -176,6 +182,8 @@ object ConnectionLog {
         Kind.STOPPED -> "Disconnected on this phone"
         Kind.NETWORK -> "Network: ${e.reason}"
         Kind.VIDEO -> "Video went back to pictures"
+        // The reason says how long and how bad.
+        Kind.LINK -> "Slow or missing replies while viewing"
     }
 
     /** One line per entry, as given (newest first), with UTC alongside this

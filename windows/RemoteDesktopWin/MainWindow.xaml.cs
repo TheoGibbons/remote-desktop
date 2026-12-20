@@ -1149,8 +1149,13 @@ public partial class MainWindow : Window
         // thread, where it is still in order with the frames behind it. The
         // window hears the rest of the message later, like any other.
         if (type == "screen-info") _phoneFeed.OnScreenInfo(msg);
-        // And its answer to a ping is timed here, not when the window gets to it.
-        else if (type == "diagnostic-pong") _phoneFeed.OnPong(msg);
+        // And its answer to a ping is timed here, not when the window gets to
+        // it; so is a PC's, for the bars on the window that views it.
+        else if (type == "diagnostic-pong")
+        {
+            _phoneFeed.OnPong(msg);
+            _pcView?.OnPong(msg);
+        }
         // A viewer's Stats asking what this PC has to say for itself. Answered
         // here: it is wanted most when the window is not answering.
         if (type == "diagnostic-report-get")

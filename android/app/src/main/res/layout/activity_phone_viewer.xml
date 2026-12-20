@@ -73,14 +73,16 @@
             android:visibility="gone" />
 
         <!-- Says that the phone is asleep or on its unlock screen (LockCaption).
-             At the top, clear of where a pattern is drawn. Not clickable, so
-             touches still reach the screen beneath. -->
+             At the top, clear of where a pattern is drawn, and of the link's
+             bars in the corner (viewer_link). Not clickable, so touches still
+             reach the screen beneath. -->
         <TextView
             android:id="@+id/phoneViewerCaption"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="top|center_horizontal"
-            android:layout_margin="12dp"
+            android:layout_marginHorizontal="44dp"
+            android:layout_marginVertical="12dp"
             android:accessibilityLiveRegion="polite"
             android:background="@drawable/viewer_caption"
             android:gravity="center"
@@ -124,6 +126,9 @@
                 android:textColor="#CCFFFFFF"
                 android:textSize="14sp" />
         </LinearLayout>
+
+        <!-- Over the dimming above, so that a phone gone away shows it too. -->
+        <include layout="@layout/viewer_link" />
 
         <!-- Receives this phone's keyboard; what is typed goes to the other phone. -->
         <EditText

@@ -74,6 +74,11 @@ public partial class PhoneViewWindow : Window, IDeviceWindow
     private bool _statsShown;
     private readonly DispatcherTimer _statsTimer;
 
+    // The bars over the picture: the feed pings the phone while this window
+    // watches the link, and its answers say how the link is (LinkQuality).
+    private readonly DispatcherTimer _linkTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private readonly LinkTrouble _trouble = new();
+
     /// <summary>The id the phone has now; null while it is away.</summary>
     public string? PeerId => _link.PeerId;
 
@@ -209,8 +214,15 @@ public partial class PhoneViewWindow : Window, IDeviceWindow
         _statsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _statsTimer.Tick += (_, _) => RefreshStats();
         Closed += (_, _) => _statsTimer.Stop();
-        // A window with no feed has no figures to show.
+        // A window with no feed has no figures to show, and no pings to go by.
         if (_feed == null) StatsButton.Visibility = Visibility.Collapsed;
+        _linkTimer.Tick += (_, _) => ShowLink();
+        if (_feed != null) _linkTimer.Start();
+        Closed += (_, _) =>
+        {
+            _linkTimer.Stop();
+            if (_trouble.Finish(Environment.TickCount64) is { } spell) LogTrouble(spell);
+        };
 
         _updateLineTimer = new DispatcherTimer();
         _updateLineTimer.Tick += (_, _) => ShowMenuRows();
@@ -249,9 +261,9 @@ public partial class PhoneViewWindow : Window, IDeviceWindow
                 // Also to a phone that is back and has not answered yet: it may be about to.
                 _ws.SendJson(new JsonObject { ["type"] = "stop-view", ["to"] = id });
             }
-            // The phone is away, so the feed has let go of it already. The
-            // readout went with this window all the same.
-            else _feed?.ShowStats(false);
+            // The phone is away, so the feed has let go of it already. This
+            // window watched the link all the same, and it has gone.
+            else _feed?.WatchLink(false);
         };
 
         // Holding the button without moving becomes a long-press on the phone.
@@ -313,6 +325,7 @@ public partial class PhoneViewWindow : Window, IDeviceWindow
         if (_link.Away && was != null) LetGo(was);
         ShowAway();
         if (!_link.Away && was == null) Resume();
+        ShowLink();
     }
 
     /// <summary>Says over the picture that the phone is away, and why; or takes that away.</summary>
@@ -510,6 +523,8 @@ public partial class PhoneViewWindow : Window, IDeviceWindow
         // It says whether video goes into the offer: only where Windows can
         // decode it, and not once the decoder has failed.
         bool h264 = _feed?.View(id, _offered) == true;
+        // Pinged from here on, for the bars in the title bar.
+        _feed?.WatchLink(true);
         var msg = PhoneFeed.StartView(id, _offered, h264);
         // Asked by the window itself, on finding its phone again, with nobody
         // at it: the phone is not to wake for this, or announce it as a new
@@ -529,13 +544,12 @@ public partial class PhoneViewWindow : Window, IDeviceWindow
 
     private void StatsButton_Click(object sender, RoutedEventArgs e) => ToggleStats();
 
-    /// <summary>Opens or closes the readout. While it is open the feed pings
-    /// the phone, which is what the delay is worked out from.</summary>
+    /// <summary>Opens or closes the readout. The delay in it is worked out
+    /// from the pings the feed sends the phone for the bars.</summary>
     internal void ToggleStats()
     {
         if (_feed == null) return;
         _statsShown = !_statsShown;
-        _feed.ShowStats(_statsShown);
         StatsBox.Visibility = _statsShown ? Visibility.Visible : Visibility.Collapsed;
         StatsButton.Content = _statsShown ? "Hide stats" : "Stats";
         if (_statsShown)
@@ -551,8 +565,32 @@ public partial class PhoneViewWindow : Window, IDeviceWindow
         if (_feed != null) StatsText.Text = _feed.StatsText();
     }
 
+    /// <summary>Brings the bars over the picture up to date, and logs a spell
+    /// of trouble once it is over. Twice a second, and when the link changes.</summary>
+    private void ShowLink()
+    {
+        if (_feed == null) return;
+        long now = Environment.TickCount64;
+        var look = _feed.LookAtLink(online: !_link.Offline, phoneHere: _link.Live, quietMs: _ws.QuietMs(now));
+        // Off the relay, or the phone gone or not yet answering again, the window's own notice says it best.
+        string words = look.Level is LinkLevel.Offline or LinkLevel.Away && _link.Notice(Title) is { } notice
+            ? notice : LinkQuality.Describe(look, Title, "This PC");
+        LinkBarsIcon.Level = look.Level;
+        // Only while the link is not good: otherwise there is nothing to say.
+        LinkOverlay.Visibility = LinkQuality.Shown(look.Level) ? Visibility.Visible : Visibility.Collapsed;
+        System.Windows.Automation.AutomationProperties.SetName(LinkOverlay, words);
+        if (_trouble.Observe(look, now) is { } spell) LogTrouble(spell);
+    }
+
+    /// <summary>A spell of slow or missing replies, in app.log, with when it began.</summary>
+    private void LogTrouble(LinkTrouble.Spell spell)
+    {
+        var began = DateTimeOffset.Now - TimeSpan.FromMilliseconds(Environment.TickCount64 - spell.StartMs);
+        AppLog.Write($"Viewing: {spell.Text(Title)} It began at {began:HH:mm:ss}.");
+    }
+
     /// <summary>Copies the last minute's figures as text, whether or not the
-    /// readout is open; the delay is only in them if it was.</summary>
+    /// readout is open.</summary>
     /// <param name="copy">Puts text on the clipboard; a test gives its own.</param>
     /// <returns>What to tell the person, or null if there is nothing to copy from.</returns>
     internal string? CopyStats(Action<string>? copy = null)

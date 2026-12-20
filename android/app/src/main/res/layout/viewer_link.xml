@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- How well the device being viewed is answering (LinkQuality): its bars, top
+     left over the picture, shown only while the link is not good. Not
+     clickable, so touches still reach the picture beneath. Inflated by
+     ViewerActivity and included by activity_phone_viewer. -->
+<co.remotedesktop.LinkBars xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/viewerLink"
+    android:layout_width="28dp"
+    android:layout_height="28dp"
+    android:layout_gravity="top|start"
+    android:layout_margin="8dp"
+    android:background="@drawable/link_badge"
+    android:padding="5dp"
+    android:visibility="gone" />

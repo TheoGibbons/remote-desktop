@@ -112,6 +112,14 @@ public class WsClient : IDisposable
 
     public bool IsConnected => _ws?.State == WebSocketState.Open && MyId != null;
 
+    // When the socket last brought anything in, on Environment.TickCount64; 0 before anything has.
+    private long _lastReceivedMs;
+
+    /// <summary>How long since anything at all arrived from the relay; null
+    /// before anything has. A viewer's bars tell from it whether this PC is
+    /// still hearing the relay while the device it views is not answering.</summary>
+    public long? QuietMs(long nowMs) => Interlocked.Read(ref _lastReceivedMs) is > 0 and var at ? nowMs - at : null;
+
     /// <summary>The relay delivers an addressed binary frame to just the peers it
     /// names. Learned from this connection's welcome; older relays broadcast.</summary>
     public bool RelayAddressesBinary { get; private set; }
@@ -391,6 +399,8 @@ public class WsClient : IDisposable
             do
             {
                 result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
+                // Each piece of a large message counts: data is still coming in.
+                Interlocked.Exchange(ref _lastReceivedMs, Environment.TickCount64);
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
                     _lastCloseReason = DescribeClose(result);

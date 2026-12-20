@@ -502,14 +502,14 @@ internal static class VideoFeedTests
         Check(text.StartsWith("Smooth sharing · H264 · 320 × 240") && text.Contains("Decode "), "The readout names the codec and the decoding time:\n" + text);
         rig.Feed.Drawn(rig.Shown[^1].Header);
         // The phone's answer to a ping says what its encoder is aiming at.
-        rig.Feed.ShowStats(true);
+        rig.Feed.WatchLink(true);
         rig.Pump();
         string ping = rig.Of("diagnostic-ping")[^1];
         long nonce = JsonNode.Parse(ping)!["nonce"]!.GetValue<long>();
         rig.Feed.OnPong(new JsonObject { ["type"] = "diagnostic-pong", ["from"] = "7", ["nonce"] = nonce, ["hostTimeMs"] = 5000,
             ["hostQueueBytes"] = 0, ["codec"] = "h264", ["capture"] = "screen-share", ["fps"] = 30, ["bitrate"] = 2_400_000 });
         Check(rig.Feed.StatsText().Contains("Phone's encoder aims at 2400 kbit/s"), "The readout shows the bitrate from the phone's pong:\n" + rig.Feed.StatsText());
-        rig.Feed.ShowStats(false);
+        rig.Feed.WatchLink(false);
 
         // A JPEG stream through the same feed is drawn as it always was.
         rig.Info("7", IdB, codec: "jpeg");

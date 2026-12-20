@@ -13,6 +13,7 @@
     <Compile Include="../RemoteDesktopWin/PhoneVideoStream.cs" Link="PhoneVideoStream.cs" />
     <Compile Include="../RemoteDesktopWin/PhoneFeed.cs" Link="PhoneFeed.cs" />
     <Compile Include="../RemoteDesktopWin/PhoneStats.cs" Link="PhoneStats.cs" />
+    <Compile Include="../RemoteDesktopWin/LinkQuality.cs" Link="LinkQuality.cs" />
     <Compile Include="../RemoteDesktopWin/DeviceActions.cs" Link="DeviceActions.cs" />
     <Compile Include="../RemoteDesktopWin/DeviceLink.cs" Link="DeviceLink.cs" />
     <Compile Include="../RemoteDesktopWin/DeviceOrder.cs" Link="DeviceOrder.cs" />

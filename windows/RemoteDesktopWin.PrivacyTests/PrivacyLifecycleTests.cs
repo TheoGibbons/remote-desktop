@@ -223,7 +223,12 @@ internal static class PrivacyLifecycleTests
             var outbox = Activator.CreateInstance(typeof(Queue<>).MakeGenericType(
                 typeof(WsClient).GetNestedType("OutFrame", BindingFlags.NonPublic)!))!;
             typeof(WsClient).GetField("_reliable", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(ws, outbox);
-            List<JsonObject> Outgoing()
+            // A viewer pings the device it views every two seconds, for the
+            // bars on its window. Those are left out unless asked for: what
+            // is checked here is everything else a window sends. The last one
+            // is kept, to be answered.
+            JsonObject? lastPing = null;
+            List<JsonObject> Outgoing(bool pings = false)
             {
                 var list = new List<JsonObject>();
                 lock (Field<object>(ws, "_outLock"))
@@ -232,7 +237,10 @@ internal static class PrivacyLifecycleTests
                     {
                         var envelope = JsonNode.Parse((byte[])frame.GetType().GetField("Data")!.GetValue(frame)!)!;
                         var inner = Crypto.Decrypt(Field<byte[]>(ws, "_encKey"), Convert.FromBase64String(envelope["d"]!.GetValue<string>()), Crypto.ChJson)!;
-                        list.Add(JsonNode.Parse(inner)!.AsObject());
+                        var msg = JsonNode.Parse(inner)!.AsObject();
+                        bool ping = msg["type"]?.GetValue<string>() == "diagnostic-ping";
+                        if (ping) lastPing = msg;
+                        if (pings || !ping) list.Add(msg);
                     }
                     outbox.GetType().GetMethod("Clear")!.Invoke(outbox, null);
                 }
@@ -319,13 +327,14 @@ internal static class PrivacyLifecycleTests
                 if (!ReferenceEquals(shown, screen.Source)) throw new Exception("A type 1 frame was drawn while a stream was announced");
                 Console.WriteLine("PASS: a phone's type 5 frame goes from the socket to its window, and is acknowledged");
 
-                // The readout: opening it pings the phone, and the answer and
-                // the next picture give a delay.
+                // The readout: the window pings the phone for its bars, and the
+                // answer and the next picture give a delay.
                 var readout = (System.Windows.Controls.TextBlock)view.FindName("StatsText");
                 view.ToggleStats();
-                JsonObject? ping = null;
-                Until(() => (ping ??= Outgoing().FirstOrDefault(m => m["type"]?.GetValue<string>() == "diagnostic-ping")) != null,
-                    "Opening the readout did not ping the phone");
+                Outgoing();
+                JsonObject? ping = lastPing;
+                Until(() => (ping ??= Outgoing(pings: true).LastOrDefault(m => m["type"]?.GetValue<string>() == "diagnostic-ping")) != null,
+                    "The window did not ping the phone");
                 // The phone's clock reads a million, and its next picture was captured 40 ms before that.
                 OffSocket(Sealed("{\"type\":\"diagnostic-pong\",\"nonce\":" + ping!["nonce"]!.GetValue<long>() +
                     ",\"hostTimeMs\":1000000,\"hostQueueBytes\":2048,\"codec\":\"jpeg\",\"capture\":\"accessibility\",\"fps\":2}", phone), binary: false);
@@ -340,8 +349,17 @@ internal static class PrivacyLifecycleTests
                 if (view.CopyStats(text => copied = text) != "Copied the last minute of figures." ||
                     copied == null || !copied.StartsWith("Remote Desktop phone viewer, the last") || !copied.Contains("Accessibility viewing · JPEG · 8 × 16"))
                     throw new Exception("Copying the figures gave: " + copied);
+                // The bars over the picture go by the same answer, and are shown
+                // only if it was not good. (How fast it came depends on when the
+                // ping went, so only that it counted.)
+                var bars = (LinkBars)view.FindName("LinkBarsIcon");
+                var overlay = (System.Windows.Controls.Border)view.FindName("LinkOverlay");
+                Until(() => bars.Level is LinkLevel.Good or LinkLevel.Slow or LinkLevel.Poor,
+                    "The bars did not go by the phone's answer");
+                if ((overlay.Visibility == Visibility.Visible) != LinkQuality.Shown(bars.Level))
+                    throw new Exception($"The bars over the phone's picture were {overlay.Visibility} at {bars.Level}");
                 view.ToggleStats();
-                Console.WriteLine("PASS: the readout pings the phone and shows the delay of the pictures that are drawn");
+                Console.WriteLine("PASS: the window pings the phone, and the readout shows the delay of the pictures that are drawn");
 
                 // Every start-view the window sends says what it can draw, the
                 // later ones too: the phone takes the latest as the whole of it.
@@ -1425,6 +1443,80 @@ internal static class PrivacyLifecycleTests
                 finally
                 {
                     zoomed.Close();
+                    Outgoing();
+                }
+            }
+
+            // The bars over the window of another PC's picture. It pings the
+            // PC every two seconds; the PC's answer, timed on the socket's
+            // thread, makes them green, and then they are not shown; three
+            // seconds with none shows them red. With this PC off the relay they
+            // are struck through, and the spell of no answers goes into app.log
+            // once it is over. Real time: about five seconds.
+            {
+                var logged = new List<string>();
+                AppLog.Capture = line => { lock (logged) logged.Add(line); };
+                var pcView = typeof(MainWindow).GetField("_pcView", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var watched = new PcViewWindow(ws, "bars-pc", "Bars PC");
+                pcView.SetValue(host, watched);
+                try
+                {
+                    var bars = (LinkBars)watched.FindName("LinkBarsIcon");
+                    var overlay = (System.Windows.Controls.Border)watched.FindName("LinkOverlay");
+                    var quality = Field<LinkQuality>(watched, "_linkQuality");
+                    string Words() => System.Windows.Automation.AutomationProperties.GetName(overlay);
+                    bool Shown() => overlay.Visibility == Visibility.Visible;
+                    void Wait(Func<bool> done, int ms, string what)
+                    {
+                        for (int waited = 0; waited < ms && !done(); waited += 50) Pump(50);
+                        if (!done()) throw new Exception(what);
+                    }
+                    if (bars.Level != LinkLevel.Checking || Shown()) throw new Exception("Before any answer the bars said " + bars.Level + ", shown: " + Shown());
+                    var pings = Outgoing(pings: true).Where(m => m["type"]?.GetValue<string>() == "diagnostic-ping").ToList();
+                    if (pings.Count != 1 || pings[0]["to"]?.GetValue<string>() != "bars-pc")
+                        throw new Exception("The window did not ping the PC as it opened: " + string.Join(" ", pings.Select(m => m.ToJsonString())));
+                    long nonce = pings[0]["nonce"]!.GetValue<long>();
+                    string Pong(long n) => $"{{\"type\":\"diagnostic-pong\",\"nonce\":{n}}}";
+                    // Another device's answer, and the PC's to no ping of this window's, count for nothing.
+                    OffSocket(Sealed(Pong(nonce), "someone-else"), binary: false);
+                    OffSocket(Sealed(Pong(nonce + 1000), "bars-pc"), binary: false);
+                    if (quality.LastRoundTrip != null) throw new Exception("An answer that was not the PC's to its ping counted");
+                    OffSocket(Sealed(Pong(nonce), "bars-pc"), binary: false);
+                    Wait(() => bars.Level == LinkLevel.Good, 1000, "The PC's answer did not turn the bars green: " + bars.Level + ", " + quality.LastRoundTrip);
+                    if (!Words().StartsWith("Good connection to Bars PC · replies in "))
+                        throw new Exception("The bars' words: " + Words());
+                    if (Shown()) throw new Exception("The bars were shown over the picture while the link was good");
+
+                    // The PC stops answering: the next ping goes out two seconds
+                    // after the first, and three seconds after that it is red.
+                    Wait(() => bars.Level == LinkLevel.NoReply, 6500, "Pings with no answer did not turn the bars red: " + bars.Level);
+                    if (!Words().StartsWith("No reply from Bars PC for 3 s."))
+                        throw new Exception("The words with no answer: " + Words());
+                    if (!Shown()) throw new Exception("The bars were not shown over the picture with no answer");
+                    if (Outgoing(pings: true).Count(m => m["type"]?.GetValue<string>() == "diagnostic-ping") < 2)
+                        throw new Exception("The window stopped pinging the PC");
+
+                    // This PC loses the relay: struck through, in the window's own words, and the spell is logged.
+                    Invoke(host, "OnState", "disconnected: connection closed");
+                    if (bars.Level != LinkLevel.Offline || LinkQuality.Bars(bars.Level) != 0 || !Shown())
+                        throw new Exception("With this PC off the relay the bars said " + bars.Level + ", shown: " + Shown());
+                    if (Words() != "This PC has lost its connection. Reconnecting…") throw new Exception("The words off the relay: " + Words());
+                    string? spell;
+                    lock (logged) spell = logged.LastOrDefault(l => l.StartsWith("Viewing: "));
+                    if (spell == null || !spell.StartsWith("Viewing: No replies from Bars PC for ") || !spell.Contains(", then the connection dropped. It began at "))
+                        throw new Exception("The spell was not logged as it should be: " + (spell ?? string.Join(" | ", logged)));
+                    Outgoing(pings: true);
+                    Pump(2600);
+                    if (Outgoing(pings: true).Any(m => m["type"]?.GetValue<string>() == "diagnostic-ping"))
+                        throw new Exception("The window pinged with this PC off the relay");
+                    Invoke(host, "OnState", "connected");
+                    Console.WriteLine("PASS: the bars over another PC's picture go by its answers: hidden while good, red with none, struck through off the relay, and the spell is logged");
+                }
+                finally
+                {
+                    AppLog.Capture = null;
+                    pcView.SetValue(host, null);
+                    watched.Close();
                     Outgoing();
                 }
             }

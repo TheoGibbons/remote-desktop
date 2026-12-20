@@ -60,6 +60,7 @@ internal static class Program
         CheckDelayArithmetic();
         CheckReadoutText();
         CheckFeedKeepsTheFigures();
+        LinkQualityTests.Run();
         H264Tests.Run();
         VideoFeedTests.Run();
         DeviceTests.Run();
@@ -1371,7 +1372,7 @@ internal static class Program
         feed.View("7", offered: true);
         feed.OnScreenInfo(new JsonObject { ["type"] = "screen-info", ["from"] = "7", ["stream"] = IdA, ["codec"] = "jpeg" });
         feed.OnFrame(Frame(0));
-        feed.ShowStats(true);
+        feed.WatchLink(true);
         while (feed.Pump()) { }
         Check(sent.Count(m => m.Contains("frame-ack")) == 1 && sent.Count(m => m.Contains("diagnostic-ping")) == 1,
             "setup: on the connection it asked on, the feed acknowledges and pings: " + string.Join(" ", sent));
@@ -1691,11 +1692,12 @@ internal static class Program
         rig.Feed.View("7", offered: true);
         rig.Info("7", IdA);
         rig.Pump();
-        Check(rig.Sent.Count == 0, "With the readout closed the phone is not pinged");
+        Check(rig.Sent.Count == 0, "With no window watching the link the phone is not pinged");
+        Check(rig.Feed.LookAtLink(online: true, phoneHere: true, quietMs: 0).Level == LinkLevel.Checking, "Nothing is said about the link before an answer");
 
-        rig.Feed.ShowStats(true);
+        rig.Feed.WatchLink(true);
         rig.Pump();
-        Check(rig.Sent.SequenceEqual(["""{"type":"diagnostic-ping","to":"7","nonce":1}"""]), "Opening it pings the phone at once");
+        Check(rig.Sent.SequenceEqual(["""{"type":"diagnostic-ping","to":"7","nonce":1}"""]), "Watching it pings the phone at once");
         rig.Now = 11_999;
         rig.Pump();
         Check(rig.Sent.Count == 1, "Not again within two seconds");
@@ -1707,6 +1709,8 @@ internal static class Program
         Check(rig.Feed.StatsText().Contains("Round trip not known"), "Only the viewed phone's answer counts, and only one that makes sense");
         rig.Feed.OnPong(Json("""{"type":"diagnostic-pong","from":"7","nonce":1,"hostTimeMs":510010,"hostQueueBytes":0,"codec":"jpeg","capture":"accessibility","fps":2}"""));
         Check(rig.Feed.StatsText().Contains("Round trip 20 ms · phone's queue 0.0 KB"), "The phone's answer gives the round trip and its queue");
+        var look = rig.Feed.LookAtLink(online: true, phoneHere: true, quietMs: 0);
+        Check(look.Level == LinkLevel.Good && look.RoundTripMs == 20, "And the bars go by it: " + look);
         rig.Now = 12_000;
         rig.Pump();
         Check(rig.Sent.Count == 2 && rig.Sent[1].Contains("\"nonce\":2"), "Two seconds on, the next ping goes");
@@ -1726,23 +1730,28 @@ internal static class Program
         rig.Feed.OnFrame([Crypto.ChPhone, .. PhoneFrame.Build(Header(StreamA, 3), [1])]);
         Check(rig.Feed.StatsText().EndsWith("Frames lost: 2") && rig.Feed.StatsHistory().Contains("frames lost 2"), "Lost frames are counted in it");
 
-        rig.Feed.ShowStats(false);
+        // The second ping, sent at 12 000, is never answered.
+        rig.Now = 15_000;
+        Check(rig.Feed.LookAtLink(online: true, phoneHere: true, quietMs: 3_000).Level == LinkLevel.NoReply,
+            "Three seconds with no answer is no reply");
+        rig.Feed.WatchLink(false);
         rig.Now = 20_000;
         rig.Pump();
-        Check(rig.Sent.Count(m => m.Contains("diagnostic-ping")) == 2, "Closing the readout stops the pings");
-        // A window that closes with its readout open takes the readout with it.
-        rig.Feed.ShowStats(true);
+        Check(rig.Sent.Count(m => m.Contains("diagnostic-ping")) == 2, "No longer watched, the pings stop");
+        // A window that closes takes its watching with it.
+        rig.Feed.WatchLink(true);
         rig.Pump();
         rig.Feed.Stop("7");
         rig.Feed.View("7", offered: true);
         rig.Now = 30_000;
         rig.Pump();
-        Check(rig.Sent.Count(m => m.Contains("diagnostic-ping")) == 3, "The next window on the phone does not ping it until its own readout is opened");
+        Check(rig.Sent.Count(m => m.Contains("diagnostic-ping")) == 3, "The next window on the phone does not ping it until it watches the link itself");
+        Check(rig.Feed.LookAtLink(online: true, phoneHere: true, quietMs: 0).Level == LinkLevel.Checking, "Nor are the last phone's answers its");
         rig.Feed.Stop("7");
         rig.Feed.View("9", offered: true);
         Check(rig.Feed.StatsText().StartsWith("Capture not known") && rig.Feed.StatsText().Contains("Delay: measuring"),
             "A window on another phone starts its figures from nothing");
-        Console.WriteLine("PASS: the feed pings the phone while the readout is open and keeps the figures it shows");
+        Console.WriteLine("PASS: the feed pings the phone while its window watches the link, and keeps the figures the readout and the bars show");
     }
 
     private static JsonObject Json(string text) => JsonNode.Parse(text)!.AsObject();

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Looper
 import android.util.Base64
+import android.view.View
 import android.widget.Button
 import okhttp3.Request
 import okhttp3.WebSocket
@@ -212,9 +213,12 @@ class ViewerStatsExportTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(6100))
         assertEquals(3, log().samples().size)
         assertEquals("connected", log().samples().last().state)
-        assertNull("No round trip is measured unless the panel is open", log().samples().last().rttMs)
-        assertTrue("Noting the figures sent the PC ${socket.messages.map { it.getString("type") }}",
-            socket.messages.none { it.getString("type").startsWith("diagnostic") })
+        assertNull("No round trip while the PC has not answered", log().samples().last().rttMs)
+        // The toolbar's bars ping the PC every two seconds whatever is open;
+        // noting the figures adds nothing to that.
+        assertEquals("Noting the figures sent the PC ${socket.messages.map { it.getString("type") }}",
+            listOf("diagnostic-ping", "diagnostic-ping", "diagnostic-ping"),
+            socket.messages.map { it.getString("type") }.filter { it.startsWith("diagnostic") })
 
         // What happens is written down as it happens.
         @Suppress("UNCHECKED_CAST")
@@ -235,6 +239,50 @@ class ViewerStatsExportTest {
         atMs: Long, fps: Double = 0.0, frames: Long = 0, rttMs: Long? = null, kind: String? = null,
         lastFrameAgoMs: Long? = null, lastPacketAgoMs: Long? = null,
     ) = ViewerStatsLog.Sample(atMs, "connected", fps, 0.42, 0.45, frames, 3, 0, 0, lastFrameAgoMs, lastPacketAgoMs, rttMs, kind)
+
+    @Test
+    fun theBarsOverThePictureSayHowWellThePcAnswersWhenItIsNotWell() {
+        val bars = activity.findViewById<LinkBars>(R.id.viewerLink)
+        assertEquals("Nothing is said before the PC first answers", LinkQuality.Level.CHECKING, bars.level)
+        assertEquals("Nor shown", View.GONE, bars.visibility)
+        // Over the picture, not in the toolbar, and the picture's touches go through it.
+        val toolbar = activity.findViewById<View>(R.id.viewerClose).parent as View
+        assertTrue("The bars are beside the toolbar, not in it", bars.parent === toolbar.parent)
+        assertFalse(bars.isClickable || bars.isLongClickable)
+        assertNull(bars.tooltipText)
+        val ping = socket.messages.last { it.getString("type") == "diagnostic-ping" }
+        assertEquals("pc", ping.getString("to"))
+        @Suppress("UNCHECKED_CAST")
+        val timer = field("pongTimer") as (JSONObject) -> Unit
+        // An answer from someone else, or to a ping never sent, is not the PC's.
+        timer(JSONObject().put("type", "diagnostic-pong").put("from", "phone").put("nonce", ping.getLong("nonce")))
+        timer(JSONObject().put("type", "diagnostic-pong").put("from", "pc").put("nonce", 999))
+        assertNull((field("link") as LinkQuality).lastRoundTrip())
+        timer(JSONObject().put("type", "diagnostic-pong").put("from", "pc").put("nonce", ping.getLong("nonce")))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        assertEquals(LinkQuality.Level.GOOD, bars.level)
+        assertTrue(bars.contentDescription.toString(), bars.contentDescription.startsWith("Good connection to Test PC"))
+        assertEquals("Not shown while the link is good", View.GONE, bars.visibility)
+
+        // The PC stops answering: red within a few seconds, long before the relay's keepalive gives up.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(4_600))
+        assertEquals(LinkQuality.Level.NO_REPLY, bars.level)
+        assertTrue(bars.contentDescription.toString(), bars.contentDescription.startsWith("No reply from Test PC for 3 s."))
+        assertEquals("Shown while there is no reply", View.VISIBLE, bars.visibility)
+
+        // Off the relay, there is no link at all. (The state changes before its listeners hear.)
+        connectionField("state").set(ConnectionManager, "disconnected")
+        @Suppress("UNCHECKED_CAST")
+        (field("stateListener") as (String) -> Unit)("disconnected: the relay stopped answering")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        assertEquals(LinkQuality.Level.OFFLINE, bars.level)
+        assertEquals(0, LinkQuality.bars(bars.level))
+        assertEquals("Shown, struck through, while disconnected", View.VISIBLE, bars.visibility)
+        // The spell of no replies went into the connection history as the link dropped.
+        val spell = ConnectionLog.entries().first { it.kind == ConnectionLog.Kind.LINK }
+        assertTrue(spell.reason, spell.reason!!.startsWith("No replies from Test PC for "))
+        assertTrue(spell.reason, spell.reason!!.endsWith("then the connection dropped."))
+    }
 
     private fun field(name: String): Any? = ViewerActivity::class.java.getDeclaredField(name)
         .apply { isAccessible = true }.get(activity)

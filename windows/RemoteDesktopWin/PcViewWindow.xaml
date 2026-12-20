@@ -1,6 +1,7 @@
 <Window x:Class="RemoteDesktopWin.PcViewWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:RemoteDesktopWin"
         Title="Computer" Height="600" Width="900" MinWidth="480" MinHeight="360"
         Background="#111" Focusable="True"
         PreviewKeyDown="Window_PreviewKeyDown" PreviewKeyUp="Window_PreviewKeyUp"
@@ -181,6 +182,15 @@
             <Image x:Name="ScreenImage" Stretch="Fill" Focusable="False" IsHitTestVisible="False"
                    RenderOptions.BitmapScalingMode="Linear"/>
         </Canvas>
+
+        <!-- How well the remote PC is answering (LinkQuality): its bars, top
+             left over the picture, only while the link is not good. The mouse
+             goes through it to the remote PC. -->
+        <Border x:Name="LinkOverlay" Grid.Row="1" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10,10,0,0"
+                Padding="5" CornerRadius="6" Background="#D91E1E1E" BorderBrush="#40FFFFFF" BorderThickness="1"
+                IsHitTestVisible="False" Visibility="Collapsed">
+            <local:LinkBars x:Name="LinkBarsIcon"/>
+        </Border>
 
         <!-- Above the screen in full screen, where it comes down from the top
              middle with rounded corners and a shadow (see StyleBar). -->

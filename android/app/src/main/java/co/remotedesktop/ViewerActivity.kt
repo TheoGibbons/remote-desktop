@@ -87,6 +87,9 @@ class ViewerActivity : AppCompatActivity() {
     private val stateListener: (String) -> Unit = { state ->
         note("This phone's connection to the relay: $state")
         if (state != "connected") {
+            // The PC is asked afresh once this phone is back: what was measured is over.
+            link.reset()
+            showLink()
             resetPrivacy()
             // The answer can no longer arrive; say so now rather than at the timeout.
             if (pendingCopyReq != null || pendingPasteReq != null) {
@@ -112,11 +115,25 @@ class ViewerActivity : AppCompatActivity() {
     private var imeVisible = false
     private val streamStats = ViewerStreamStats()
     private val diagnosticsHandler = Handler(Looper.getMainLooper())
+    // The bars over the picture: the PC is pinged every two seconds for as long
+    // as it is viewed, and its answers say how the link is (LinkQuality).
+    private val link = LinkQuality()
+    private val linkTrouble = LinkTrouble()
     private var nextPingNonce = 0L
-    private var pendingPingNonce = -1L
-    private var pingSentAtMs = 0L
-    private var lastRttMs: Long? = null
-    private var pingTimedOut = false
+    private lateinit var linkBars: LinkBars
+    private val linkTicker = object : Runnable {
+        override fun run() {
+            pingIfDue()
+            showLink()
+            diagnosticsHandler.postDelayed(this, LINK_TICK_MS)
+        }
+    }
+    // Times the PC's answer as it arrives, on the network thread, not when
+    // this phone's main thread gets round to it.
+    private val pongTimer: (JSONObject) -> Unit = { msg ->
+        if (msg.optString("type") == "diagnostic-pong" && msg.optString("from") == winId)
+            link.answered(msg.optLong("nonce", -1L), SystemClock.elapsedRealtime())
+    }
     private var hostQueueBytes: Long? = null
     private var hostTargetFps: Int? = null
     private var hostJpegQuality: Int? = null
@@ -643,18 +660,15 @@ class ViewerActivity : AppCompatActivity() {
             val dh = msg.optInt("desktopHeight", msg.optInt("height", 0))
             if (dw > 0 && dh > 0) screen.setDesktopSize(dw, dh)
         }
-        if (msg.optString("type") == "diagnostic-pong" && msg.optString("from") == winId &&
-            msg.optLong("nonce", -1L) == pendingPingNonce
-        ) {
-            lastRttMs = SystemClock.elapsedRealtime() - pingSentAtMs
+        // Its round trip was timed as it arrived (pongTimer); here is what it says.
+        if (msg.optString("type") == "diagnostic-pong" && msg.optString("from") == winId) {
             hostQueueBytes = msg.optLong("hostQueueBytes", -1L).takeIf { it >= 0 }
             hostTargetFps = msg.optInt("targetFps", -1).takeIf { it > 0 }
             hostJpegQuality = msg.optInt("jpegQuality", -1).takeIf { it > 0 }
             hostMaxWidth = msg.optInt("maxWidth", -1).takeIf { it >= 0 }
             hostCodec = msg.optString("codec").takeIf { it.isNotEmpty() }
             hostH264Note = msg.optString("h264Note").takeIf { it.isNotEmpty() && !msg.isNull("h264Note") }
-            pendingPingNonce = -1L
-            pingTimedOut = false
+            showLink()
         }
         if (msg.optString("type") == "diagnostic-report" && msg.optString("from") == winId &&
             pendingReportReq != null && msg.optString("reqId") == pendingReportReq
@@ -795,6 +809,12 @@ class ViewerActivity : AppCompatActivity() {
         root.addView(keyboard, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
+        // The link's bars, top left over the picture: under the toolbar (see
+        // below), and under Stats, which says the same at more length.
+        linkBars = LayoutInflater.from(this).inflate(R.layout.viewer_link, root, false) as LinkBars
+        root.addView(linkBars)
+        showLink()
+
         diagnosticsPanel = buildDiagnosticsPanel()
         onBackPressedDispatcher.addCallback(this, diagnosticsBackCallback)
         val panelMargin = (8 * resources.displayMetrics.density).toInt()
@@ -818,6 +838,8 @@ class ViewerActivity : AppCompatActivity() {
             screen.setTopOcclusion(
                 (toolbarLocation[1] + view.height - screenLocation[1]).coerceAtLeast(0)
             )
+            // The bars sit just below it, where the picture starts.
+            linkBars.translationY = view.height.toFloat()
         }
 
         imeCatcher = buildImeCatcher()
@@ -1026,7 +1048,6 @@ class ViewerActivity : AppCompatActivity() {
         var previousConnection = ConnectionManager.debugStats()
         val updater = object : Runnable {
             override fun run() {
-                sendDiagnosticPingIfDue()
                 val stream = streamStats.snapshot()
                 val connection = ConnectionManager.debugStats()
                 val scrollY = diagnosticsScroll.scrollY
@@ -1096,8 +1117,8 @@ class ViewerActivity : AppCompatActivity() {
                     decodeErrors = stream.decodeErrors,
                     lastFrameAgoMs = stream.lastFrameAgoMs,
                     lastPacketAgoMs = connection.lastReceiveAgoMs,
-                    // Only an open panel asks the PC, and a figure from an earlier look would mislead.
-                    rttMs = lastRttMs.takeIf { diagnosticsUpdater != null && !pingTimedOut },
+                    // None while the PC is not answering: the last figure would mislead.
+                    rttMs = link.lastRoundTrip().takeIf { lookAtLink().level != LinkQuality.Level.NO_REPLY },
                     kind = when (lastFrameKind) { 4 -> "H.264"; 3 -> "JPEG"; else -> null },
                 ))
                 previousStream = stream
@@ -1241,18 +1262,40 @@ class ViewerActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendDiagnosticPingIfDue() {
+    /** Pings the PC when it is due, while this phone is on the relay. Main thread. */
+    private fun pingIfDue() {
+        val pc = winId ?: return
         val now = SystemClock.elapsedRealtime()
-        if (pendingPingNonce >= 0 && now - pingSentAtMs < PING_TIMEOUT_MS) return
-        if (pendingPingNonce >= 0) {
-            pendingPingNonce = -1L
-            pingTimedOut = true
-        }
-        if (now - pingSentAtMs < PING_INTERVAL_MS) return
+        if (ConnectionManager.state != "connected" || link.pingDueIn(now) > 0) return
         val nonce = ++nextPingNonce
-        pendingPingNonce = nonce
-        pingSentAtMs = now
-        send(JSONObject().put("type", "diagnostic-ping").put("nonce", nonce))
+        // Noted before it goes, so an answer that comes back at once finds it.
+        link.sent(nonce, now)
+        ConnectionManager.sendJson(JSONObject().put("type", "diagnostic-ping").put("nonce", nonce).put("to", pc))
+    }
+
+    private fun lookAtLink(): LinkQuality.Look = link.look(
+        SystemClock.elapsedRealtime(),
+        online = ConnectionManager.state == "connected",
+        deviceHere = ConnectionManager.peers.any { it.id == winId },
+        quietMs = ConnectionManager.lastReceiveAgoMs(),
+    )
+
+    /** Shows how the link is in the bars, and logs a spell of trouble once it is over. Main thread. */
+    private fun showLink() {
+        if (!::linkBars.isInitialized) return
+        val look = lookAtLink()
+        linkBars.show(look.level, LinkQuality.describe(look, pcName(), "This phone"))
+        // Only while the link is not good: otherwise there is nothing to say.
+        linkBars.visibility = if (LinkQuality.shown(look.level)) View.VISIBLE else View.GONE
+        linkTrouble.observe(look, SystemClock.elapsedRealtime())?.let(::logTrouble)
+    }
+
+    /** A spell of slow or missing replies, in the connection history and in what Export shares. */
+    private fun logTrouble(spell: LinkTrouble.Spell) {
+        val text = spell.text(pcName())
+        note(text)
+        val startedAt = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - spell.startMs)
+        ConnectionLog.add(ConnectionLog.Entry(ConnectionLog.Kind.LINK, startedAt, text, durationMs = spell.durationMs))
     }
 
     private fun formatDiagnostics(
@@ -1279,10 +1322,10 @@ class ViewerActivity : AppCompatActivity() {
             (stream.dirtyPixels - previousStream.dirtyPixels) * 100.0 /
                 stream.surfacePixels / elapsedSeconds
         } else 0.0
+        val look = lookAtLink()
         val rtt = when {
-            lastRttMs != null -> "${lastRttMs} ms"
-            pingTimedOut -> "timed out"
-            else -> "measuring…"
+            look.level == LinkQuality.Level.NO_REPLY -> "no reply for ${formatAge(look.waitingMs)}"
+            else -> link.lastRoundTrip()?.let { "$it ms" } ?: "measuring…"
         }
         val lastFrame = stream.lastFrameAgoMs?.let { formatAge(it) } ?: "never"
         val lastPacket = connection.lastReceiveAgoMs?.let { formatAge(it) } ?: "never"
@@ -1587,6 +1630,7 @@ class ViewerActivity : AppCompatActivity() {
         // Before any frame arrives; also picks up a change made in Settings.
         if (::screen.isInitialized) screen.setStaleBackdropEnabled(Prefs(this).showLastSeenAreas)
         ConnectionManager.binaryListeners.add(binaryListener)
+        ConnectionManager.networkJsonListeners.add(pongTimer)
         ConnectionManager.jsonListeners.add(jsonListener)
         ConnectionManager.stateListeners.add(stateListener)
         updateApprovalNotice()
@@ -1596,6 +1640,8 @@ class ViewerActivity : AppCompatActivity() {
         everResumed = true
         startStatsSampler()
         startViewer()
+        diagnosticsHandler.removeCallbacks(linkTicker)
+        linkTicker.run()
         send(JSONObject().put("type", "get-privacy-state"))
     }
 
@@ -1672,8 +1718,11 @@ class ViewerActivity : AppCompatActivity() {
         releaseVideo(clearDisplay = false)
         haveKeyframe = false
         ConnectionManager.binaryListeners.remove(binaryListener)
+        ConnectionManager.networkJsonListeners.remove(pongTimer)
         ConnectionManager.jsonListeners.remove(jsonListener)
         ConnectionManager.stateListeners.remove(stateListener)
+        // Stops pinging (the ticker goes with the handler's callbacks below).
+        linkTrouble.finish(SystemClock.elapsedRealtime())?.let(::logTrouble)
         resetPrivacy()
         // The reply listener is gone until resume, so nothing would ever answer these.
         endClipboardRequest()
@@ -1701,6 +1750,8 @@ class ViewerActivity : AppCompatActivity() {
         lastSentRegion = null
         lastKeyframeRequestAt = 0L
         if (::screen.isInitialized) screen.resendViewport(immediate = true)
+        // Asked afresh: the PC answers pings again once it views this phone.
+        link.reset()
         winId?.let {
             ConnectionManager.sendJson(JSONObject().put("type", "start-view").put("to", it)
                 .put("autoUnprivacy", Prefs(this).autoUnprivacy))
@@ -1738,8 +1789,8 @@ class ViewerActivity : AppCompatActivity() {
         const val DEBUG_PREFS = "viewer_debug"
         const val PREF_HIGHLIGHT_DIRTY = "highlight_dirty_rects"
         const val STATS_REFRESH_MS = 1_000L
-        const val PING_INTERVAL_MS = 2_000L
-        const val PING_TIMEOUT_MS = 5_000L
+        // How often the bars are brought up to date, and a ping sent if one is due.
+        const val LINK_TICK_MS = 500L
         // How long Export waits for the PC's own account before sharing without it.
         const val REPORT_TIMEOUT_MS = 3_000L
         // How much of this phone's connection history goes into an export.

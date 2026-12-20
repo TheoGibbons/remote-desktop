@@ -207,6 +207,9 @@ object ConnectionManager {
         )
     }
 
+    /** How long since anything at all arrived from the relay; null before anything has. */
+    fun lastReceiveAgoMs(): Long? = lastReceiveAtMs.takeIf { it > 0 }?.let { SystemClock.elapsedRealtime() - it }
+
     /** Retries now instead of waiting out the backoff (up to 30 s) — for
      *  something the user is waiting on. An attempt already under way is left
      *  to finish, and a ban from the relay to run out. */

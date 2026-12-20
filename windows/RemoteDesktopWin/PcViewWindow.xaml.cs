@@ -88,6 +88,15 @@ public partial class PcViewWindow : Window, IDeviceWindow
     private FullScreenKeys? _keys;
     private readonly DispatcherTimer _hideBar = new() { Interval = TimeSpan.FromMilliseconds(700) };
 
+    // The bars over the picture: the PC is pinged every two seconds for as
+    // long as it is viewed, and its answers say how the link is (LinkQuality).
+    // The answer is timed on the socket's thread (OnPong); the rest is this one's.
+    private readonly LinkQuality _linkQuality = new();
+    private readonly LinkTrouble _trouble = new();
+    private readonly DispatcherTimer _linkTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    // The id the pings went to, read on the socket's thread: an answer from anyone else is not the PC's.
+    private volatile string? _pinged;
+
     // Keys we've forwarded a "down" for, so we can send the matching "up" (and
     // release everything if the window loses focus, preventing stuck modifiers).
     private readonly HashSet<string> _downKeys = new();
@@ -127,10 +136,16 @@ public partial class PcViewWindow : Window, IDeviceWindow
             _hideBar.Stop();
             if (_fullScreen && !ToolbarHost.IsMouseOver) ToolbarHost.Visibility = Visibility.Collapsed;
         };
+        _linkTimer.Tick += (_, _) => LinkTick();
+        _linkTimer.Start();
 
         Send(new JsonObject { ["type"] = "start-view" }, always: true);
+        LinkTick();
         Closed += (_, _) =>
         {
+            _linkTimer.Stop();
+            _pinged = null;
+            if (_trouble.Finish(Environment.TickCount64) is { } spell) LogTrouble(spell);
             _clipTimeout.Stop();
             _askTimer.Stop();
             _panTimer.Stop();
@@ -170,6 +185,7 @@ public partial class PcViewWindow : Window, IDeviceWindow
     {
         if (!_link.Answered()) return;
         HintText.Text = _hint;
+        LinkTick();
         // It forgot which part was on show along with the old id.
         AskAgain();
     }
@@ -182,6 +198,10 @@ public partial class PcViewWindow : Window, IDeviceWindow
     void IDeviceWindow.LinkChanged(string? was)
     {
         HintText.Text = _link.Notice(_name) ?? _hint;
+        // Gone, or back under a new id and asked afresh: nothing measured before counts.
+        _pinged = null;
+        _linkQuality.Reset();
+        ShowLink();
         if (_link.Away)
         {
             if (was == null) return;
@@ -203,6 +223,54 @@ public partial class PcViewWindow : Window, IDeviceWindow
     {
         Toast.Show(_link.GaveUpText(_name), 10000);
         Close();
+    }
+
+    // ---------------- the link's bars ----------------
+
+    /// <summary>Every half second: a ping if one is due, and the bars brought up to date.</summary>
+    private void LinkTick()
+    {
+        long now = Environment.TickCount64;
+        // Live only while this PC is on the relay and the PC viewed has answered under its id.
+        if (_link.Live && _link.PeerId is { } id && _linkQuality.PingDueIn(now) == 0)
+        {
+            _pinged = id;
+            // Noted before it goes, so an answer that comes back at once finds it.
+            long nonce = _linkQuality.Ping(now);
+            Send(new JsonObject { ["type"] = "diagnostic-ping", ["nonce"] = nonce });
+        }
+        ShowLink();
+    }
+
+    /// <summary>A <c>diagnostic-pong</c> arrived. Called on the thread that
+    /// reads the socket, so the answer is timed as it arrives and not when
+    /// this window gets round to it.</summary>
+    internal void OnPong(JsonNode msg)
+    {
+        if (msg["from"] is not JsonValue from || !from.TryGetValue<string>(out var sender) || sender != _pinged) return;
+        if (msg["nonce"] is not JsonValue n || !n.TryGetValue<long>(out long nonce)) return;
+        _linkQuality.Answered(nonce, Environment.TickCount64);
+    }
+
+    private void ShowLink()
+    {
+        long now = Environment.TickCount64;
+        var look = _linkQuality.Look(now, online: !_link.Offline, deviceHere: _link.Live, quietMs: _ws.QuietMs(now));
+        // Off the relay, or the PC gone or not yet answering again, the window's own notice says it best.
+        string words = look.Level is LinkLevel.Offline or LinkLevel.Away && _link.Notice(_name) is { } notice
+            ? notice : LinkQuality.Describe(look, _name, "This PC");
+        LinkBarsIcon.Level = look.Level;
+        // Only while the link is not good: otherwise there is nothing to say.
+        LinkOverlay.Visibility = LinkQuality.Shown(look.Level) ? Visibility.Visible : Visibility.Collapsed;
+        System.Windows.Automation.AutomationProperties.SetName(LinkOverlay, words);
+        if (_trouble.Observe(look, now) is { } spell) LogTrouble(spell);
+    }
+
+    /// <summary>A spell of slow or missing replies, in app.log, with when it began.</summary>
+    private void LogTrouble(LinkTrouble.Spell spell)
+    {
+        var began = DateTimeOffset.Now - TimeSpan.FromMilliseconds(Environment.TickCount64 - spell.StartMs);
+        AppLog.Write($"Viewing: {spell.Text(_name)} It began at {began:HH:mm:ss}.");
     }
 
     /// <summary>The size of the picture, and of the desktop it is all or part of.</summary>

@@ -178,7 +178,31 @@ class PhoneViewerActivity : AppCompatActivity() {
         }
     }
 
-    private val stateListener: (String) -> Unit = { updateReconnectNotice() }
+    private val stateListener: (String) -> Unit = { state ->
+        // The other phone is asked afresh once this one is back: what was measured is over.
+        if (state != "connected") link.reset()
+        updateReconnectNotice()
+        showLink()
+    }
+
+    // The bars over the picture: the other phone is pinged every two seconds for
+    // as long as it is viewed, and its answers say how the link is (LinkQuality).
+    private val link = LinkQuality()
+    private val linkTrouble = LinkTrouble()
+    private var nextPingNonce = 0L
+    private lateinit var linkBars: LinkBars
+    private val linkTicker = object : Runnable {
+        override fun run() {
+            pingIfDue()
+            showLink()
+            handler.postDelayed(this, LINK_TICK_MS)
+        }
+    }
+    // Timed as it arrives, on the network thread.
+    private val pongTimer: (JSONObject) -> Unit = { msg ->
+        if (msg.optString("type") == "diagnostic-pong" && msg.optString("from") == peerId)
+            link.answered(msg.optLong("nonce", -1L), SystemClock.elapsedRealtime())
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -208,6 +232,7 @@ class PhoneViewerActivity : AppCompatActivity() {
         caption = findViewById(R.id.phoneViewerCaption)
         reconnectNotice = findViewById(R.id.phoneViewerReconnect)
         reconnectReason = findViewById(R.id.phoneViewerReconnectReason)
+        linkBars = findViewById(R.id.viewerLink)
         mapOf(R.id.phoneNavBack to "back", R.id.phoneNavHome to "homebtn",
             R.id.phoneNavRecents to "recents", R.id.phoneNavNotifications to "notifications"
         ).forEach { (id, type) ->
@@ -256,11 +281,14 @@ class PhoneViewerActivity : AppCompatActivity() {
         viewing = true
         ConnectionManager.binaryListeners.add(binaryListener)
         ConnectionManager.networkJsonListeners.add(streamListener)
+        ConnectionManager.networkJsonListeners.add(pongTimer)
         ConnectionManager.jsonListeners.add(jsonListener)
         PeerAuth.changeListeners.add(trustListener)
         ConnectionManager.stateListeners.add(stateListener)
         updateReconnectNotice()
         startView()
+        handler.removeCallbacks(linkTicker)
+        linkTicker.run()
     }
 
     override fun onPause() {
@@ -272,8 +300,11 @@ class PhoneViewerActivity : AppCompatActivity() {
         handler.removeCallbacks(noFrameHint)
         handler.removeCallbacks(ackDue)
         handler.removeCallbacks(lookAgain)
+        handler.removeCallbacks(linkTicker)
+        linkTrouble.finish(SystemClock.elapsedRealtime())?.let(::logTrouble)
         ConnectionManager.binaryListeners.remove(binaryListener)
         ConnectionManager.networkJsonListeners.remove(streamListener)
+        ConnectionManager.networkJsonListeners.remove(pongTimer)
         ConnectionManager.jsonListeners.remove(jsonListener)
         PeerAuth.changeListeners.remove(trustListener)
         ConnectionManager.stateListeners.remove(stateListener)
@@ -292,6 +323,8 @@ class PhoneViewerActivity : AppCompatActivity() {
             acks.forget()
         }
         offered = offer
+        // Asked afresh: the other phone answers pings again once it views this one.
+        link.reset()
         val msg = JSONObject().put("type", "start-view")
         if (resume) msg.put("resume", true)
         if (offer) msg.put("codecs", JSONArray().put(PhoneScreenCapture.JPEG))
@@ -363,6 +396,33 @@ class PhoneViewerActivity : AppCompatActivity() {
         reconnectReason.visibility = if (reason == null) View.GONE else View.VISIBLE
     }
 
+    /** Pings the other phone when it is due, while this one is on the relay. Main thread. */
+    private fun pingIfDue() {
+        val id = peerId ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (ConnectionManager.state != "connected" || link.pingDueIn(now) > 0) return
+        val nonce = ++nextPingNonce
+        link.sent(nonce, now)
+        ConnectionManager.sendJson(JSONObject().put("type", "diagnostic-ping").put("nonce", nonce).put("to", id))
+    }
+
+    /** Shows how the link is in the bars, and logs a spell of trouble once it is over. Main thread. */
+    private fun showLink() {
+        if (!::linkBars.isInitialized) return
+        val now = SystemClock.elapsedRealtime()
+        val look = link.look(now, online = ConnectionManager.state == "connected",
+            deviceHere = ConnectionManager.peers.any { it.id == peerId }, quietMs = ConnectionManager.lastReceiveAgoMs())
+        linkBars.show(look.level, LinkQuality.describe(look, peerName, "This phone"))
+        // Only while the link is not good: otherwise there is nothing to say.
+        linkBars.visibility = if (LinkQuality.shown(look.level)) View.VISIBLE else View.GONE
+        linkTrouble.observe(look, now)?.let(::logTrouble)
+    }
+
+    private fun logTrouble(spell: LinkTrouble.Spell) {
+        val startedAt = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - spell.startMs)
+        ConnectionLog.add(ConnectionLog.Entry(ConnectionLog.Kind.LINK, startedAt, spell.text(peerName), durationMs = spell.durationMs))
+    }
+
     private fun gone() {
         if (isFinishing) return
         Toast.makeText(this, getString(R.string.phone_viewer_disconnected, peerName), Toast.LENGTH_SHORT).show()
@@ -398,5 +458,7 @@ class PhoneViewerActivity : AppCompatActivity() {
 
     private companion object {
         const val NO_FRAME_HINT_MS = 5_000L
+        // How often the bars are brought up to date, and a ping sent if one is due.
+        const val LINK_TICK_MS = 500L
     }
 }

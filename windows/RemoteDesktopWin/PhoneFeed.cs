@@ -50,10 +50,11 @@ internal readonly record struct PhonePicture(byte[] Data, int Offset, int Length
 /// stream, and is dropped otherwise. The decoder is let go when viewing stops
 /// (<see cref="H264Decoder.Dispose"/> waits for nobody).</para>
 ///
-/// It also keeps the figures for the Stats readout (<see cref="PhoneStats"/>),
-/// since it is where things arrive: while the readout is open its thread
-/// pings the phone every two seconds, and the answer is timed here, on the
-/// socket's thread, and not whenever the window gets round to it.
+/// It also keeps the figures for the Stats readout (<see cref="PhoneStats"/>)
+/// and for the bars on the window (<see cref="LinkQuality"/>), since it is
+/// where things arrive: while the window watches the link its thread pings
+/// the phone every two seconds, and the answer is timed here, on the socket's
+/// thread, and not whenever the window gets round to it.
 ///
 /// No WPF here: RemoteDesktopWin.PhoneViewTests compiles this file in.
 /// </summary>
@@ -94,7 +95,9 @@ internal sealed class PhoneFeed : IDisposable
     private readonly PhoneVideoStream _stream = new();
     private readonly AckPacer _acks = new();
     private readonly PhoneStats _stats = new();
-    private bool _statsShown;       // the readout is open: the phone is pinged
+    // How well the phone answers, for the bars on its window (LinkQuality).
+    private readonly LinkQuality _link = new();
+    private bool _watched;          // a window watches the link: the phone is pinged
 
     private string? _phoneId;       // the phone being viewed
     private bool _offered;          // it was offered codecs: this PC has approved it
@@ -243,9 +246,9 @@ internal sealed class PhoneFeed : IDisposable
             _phoneId = null;
             _offered = false;
             _stream.OffersH264 = false;
-            // The readout went with the window. The next window starts with it
-            // closed, and is not to ping its phone until it is opened there.
-            _statsShown = false;
+            // The window watched the link, and it has gone. The next one says
+            // so for itself.
+            _watched = false;
         }
     }
 
@@ -299,6 +302,7 @@ internal sealed class PhoneFeed : IDisposable
         _stream.Forget();
         _acks.Forget();
         _stats.Reset();
+        _link.Reset();
         _jpegOnlySaidAt = null;
         _waiting = null;
         DropVideo();
@@ -524,7 +528,9 @@ internal sealed class PhoneFeed : IDisposable
         lock (_gate)
         {
             if (from != _phoneId) return;
-            _stats.Pong(nonce, hostTime, Number(pong["hostQueueBytes"]) ?? 0, _nowMs());
+            long now = _nowMs();
+            _stats.Pong(nonce, hostTime, Number(pong["hostQueueBytes"]) ?? 0, now);
+            _link.Answered(nonce, now);
             // Said by a phone that is sending video; one that is not leaves it out.
             _stats.TargetBitrate = Number(pong["bitrate"]) is > 0 and var bitrate ? bitrate : null;
         }
@@ -539,16 +545,26 @@ internal sealed class PhoneFeed : IDisposable
             if (_stream.Current == drawn.Stream) _stats.Drawn(drawn, _nowMs());
     }
 
-    /// <summary>The readout was opened or closed. While it is open the phone
-    /// is pinged every two seconds, which is what the delay is worked out from.</summary>
-    public void ShowStats(bool shown)
+    /// <summary>
+    /// Whether the window on the phone watches the link. While it does, the
+    /// phone is pinged every two seconds: its answers are what the bars on
+    /// the window go by (<see cref="LookAtLink"/>), and what the readout's
+    /// delay is worked out from.
+    /// </summary>
+    public void WatchLink(bool watched)
     {
         lock (_gate)
         {
-            _statsShown = shown;
+            _watched = watched;
             Monitor.Pulse(_gate);
         }
     }
+
+    /// <summary>How the link to the phone being viewed is, as its answers to pings say.</summary>
+    /// <param name="online">This PC is on the relay.</param>
+    /// <param name="phoneHere">The phone is in the session and answering as a viewed phone does.</param>
+    /// <param name="quietMs">How long since anything arrived from the relay.</param>
+    public LinkLook LookAtLink(bool online, bool phoneHere, long? quietMs) => _link.Look(_nowMs(), online, phoneHere, quietMs);
 
     /// <summary>The readout's text, as things stand now.</summary>
     public string StatsText()
@@ -628,7 +644,7 @@ internal sealed class PhoneFeed : IDisposable
                     // request for a keyframe is due.
                     long now = _nowMs();
                     long? wait = _acks.DueIn(now);
-                    if (_statsShown && _phoneId != null) wait = Math.Min(wait ?? long.MaxValue, _stats.PingDueIn(now));
+                    if (_watched && _phoneId != null) wait = Math.Min(wait ?? long.MaxValue, _stats.PingDueIn(now));
                     if (_phoneId != null && _stream.KeyframeRequestDueIn(now) is { } ask) wait = Math.Min(wait ?? long.MaxValue, ask);
                     if (_pollAt is { } poll) wait = Math.Min(wait ?? long.MaxValue, Math.Max(0, poll - now));
                     if (wait is { } ms) Monitor.Wait(_gate, (int)Math.Clamp(ms, 1, 1000));
@@ -686,9 +702,13 @@ internal sealed class PhoneFeed : IDisposable
         if (poll) _pollAt = null;
         JsonObject? ack = _phoneId != null ? _acks.Due(now)?.Message(_phoneId) : null;
         JsonObject? ping = null;
-        if (_statsShown && _phoneId != null && _stats.PingDueIn(now) == 0)
+        if (_watched && _phoneId != null && _stats.PingDueIn(now) == 0)
+        {
             // The time is noted as it is handed to the socket, a line from here.
-            ping = new JsonObject { ["type"] = "diagnostic-ping", ["to"] = _phoneId, ["nonce"] = _stats.Ping(now) };
+            long nonce = _stats.Ping(now);
+            _link.Sent(nonce, now);
+            ping = new JsonObject { ["type"] = "diagnostic-ping", ["to"] = _phoneId, ["nonce"] = nonce };
+        }
         // Asked again every second for as long as no keyframe has come, and not for ever.
         JsonObject? keyframe = AskOrGiveUp(now);
         work = new Work(picture, frame, poll, ack, ping, keyframe);

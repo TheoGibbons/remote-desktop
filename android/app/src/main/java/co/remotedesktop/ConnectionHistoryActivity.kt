@@ -97,6 +97,7 @@ class ConnectionHistoryActivity : AppCompatActivity() {
         val dotColor = when (e.kind) {
             ConnectionLog.Kind.LOST, ConnectionLog.Kind.FAILED -> getColor(R.color.rd_danger)
             ConnectionLog.Kind.CONNECTED -> getColor(R.color.rd_good)
+            ConnectionLog.Kind.LINK -> getColor(R.color.rd_warn)
             else -> MaterialColors.getColor(group, com.google.android.material.R.attr.colorOutline)
         }
         val column = LinearLayout(this).apply {
