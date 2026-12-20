@@ -58,6 +58,10 @@ android {
     }
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // Gradle gives a test worker 512 MB unless told otherwise. By 2026-12
+        // the Robolectric suite had outgrown that: the worker died after about
+        // 720 tests with no word of why, and the classes after it never ran.
+        unitTests.all { it.maxHeapSize = "2g" }
     }
     // Kotlin targets the same Java version.
     compileOptions {
