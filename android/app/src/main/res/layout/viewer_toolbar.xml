@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The bar along the top of the viewer, over the PC's screen. Inflated with
      ThemeOverlay.RemoteDesktop.ViewerBar; wired up in ViewerActivity.buildToolbar.
-     Not a screen's root, so its background doesn't overdraw the window's. -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+     Not a screen's root, so its background doesn't overdraw the window's.
+     A SqueezeRow: on a phone turned upright, the buttons give up some of the
+     space round their icons rather than push the last ones off the end. -->
+<co.remotedesktop.SqueezeRow xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     tools:ignore="Overdraw"
@@ -85,4 +87,4 @@
         style="@style/RdViewerBarIcon"
         android:contentDescription="@string/viewer_more"
         app:icon="@drawable/ic_more_vert" />
-</LinearLayout>
+</co.remotedesktop.SqueezeRow>
