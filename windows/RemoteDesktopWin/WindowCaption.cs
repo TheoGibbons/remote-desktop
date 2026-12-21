@@ -14,7 +14,8 @@ namespace RemoteDesktopWin;
 /// The window lays out a bar <see cref="BarHeight"/> tall across its top, with
 /// no background so the system's frame shows through, and keeps
 /// <see cref="ButtonsWidth"/> at the right of it clear for the system's
-/// buttons. A control in the bar that should take clicks needs
+/// buttons, and <see cref="HiddenTop"/> at the top of it empty. A control in
+/// the bar that should take clicks needs
 /// <c>WindowChrome.IsHitTestVisibleInChrome="True"</c>; the rest of the bar
 /// drags the window. The window's own Background must be Transparent, and
 /// whatever sits below the bar paints itself.
@@ -34,14 +35,19 @@ internal sealed class WindowCaption
     };
     private IntPtr _hwnd;
 
-    /// <summary>Height of the title bar, in WPF units. Windows decides it.</summary>
+    /// <summary>Height of the title bar, in WPF units, <see cref="HiddenTop"/>
+    /// included. Windows decides it.</summary>
     public double BarHeight { get; private set; } = 30;
 
     /// <summary>Width at the right of the bar that belongs to minimise,
     /// maximise and close.</summary>
     public double ButtonsWidth { get; private set; } = 138;
 
-    /// <summary>The bar's height or the buttons' width changed.</summary>
+    /// <summary>How much of the bar's top is past the screen's edge, in WPF
+    /// units: the frame's thickness while maximised, otherwise nothing.</summary>
+    public double HiddenTop { get; private set; }
+
+    /// <summary>The bar's height, its hidden part or the buttons' width changed.</summary>
     public event Action? Changed;
 
     /// <summary>
@@ -111,9 +117,10 @@ internal sealed class WindowCaption
 
     /// <summary>
     /// The frame Windows would give the window, with the title bar's share
-    /// handed to the client area. Maximised, the frame hangs past the screen's
-    /// edges, so the client area starts a frame's thickness down, at the
-    /// screen's edge.
+    /// handed to the client area. That includes the strip that hangs past the
+    /// screen's top edge while maximised (see <see cref="HiddenTop"/>): if the
+    /// client area starts any lower than the window, even by a pixel, Windows
+    /// still draws its buttons but no longer answers for clicks on them.
     /// </summary>
     private IntPtr Hook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
@@ -122,7 +129,6 @@ internal sealed class WindowCaption
         // lParam points at a RECT either way (the first field of NCCALCSIZE_PARAMS).
         int top = Marshal.ReadInt32(lParam, 4);
         DefWindowProc(hwnd, msg, wParam, lParam);
-        if (IsZoomed(hwnd)) top += FrameThickness(hwnd);
         Marshal.WriteInt32(lParam, 4, top);
         handled = true;
         return IntPtr.Zero;
@@ -149,6 +155,7 @@ internal sealed class WindowCaption
         int clientTop = origin.Y - window.Top;
         int clientRight = origin.X - window.Left + client.Right;
 
+        double hidden = maximized ? frame / scale : 0;
         double bar = BarHeight, buttons = ButtonsWidth, captionBottom;
         if (DwmGetWindowAttribute(_hwnd, 5, out RECT b, Marshal.SizeOf<RECT>()) == 0 &&
             b.Right > b.Left && b.Bottom > clientTop && clientRight > b.Left)
@@ -165,9 +172,11 @@ internal sealed class WindowCaption
         // A maximised window can't be resized, and the top row of the screen
         // must drag it.
         Apply(maximized ? 0 : frame / scale, captionBottom, bar);
-        if (Math.Abs(bar - BarHeight) < 0.01 && Math.Abs(buttons - ButtonsWidth) < 0.01) return;
+        if (Math.Abs(bar - BarHeight) < 0.01 && Math.Abs(buttons - ButtonsWidth) < 0.01 &&
+            Math.Abs(hidden - HiddenTop) < 0.01) return;
         BarHeight = bar;
         ButtonsWidth = buttons;
+        HiddenTop = hidden;
         Changed?.Invoke();
     }
 

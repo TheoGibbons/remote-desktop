@@ -417,6 +417,7 @@ public partial class PhoneViewWindow : Window, IDeviceWindow
     private void LayOutTitleBar()
     {
         BarRow.Height = new GridLength(_caption.BarHeight);
+        TitleBar.Margin = new Thickness(0, _caption.HiddenTop, 0, 0);
         SystemButtonsColumn.Width = new GridLength(_caption.ButtonsWidth);
     }
 
