@@ -1,0 +1,18 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>TheoGibbons/hobby-traefik:renovate-preset"
+  ],
+  "packageRules": [
+    {
+      "description": "The apps ship to people's devices, and the checks on a branch only cover the relay and site",
+      "matchFileNames": [
+        "android/**",
+        "windows/**"
+      ],
+      "groupName": "apps",
+      "automerge": false,
+      "dependencyDashboardApproval": true
+    }
+  ]
+}

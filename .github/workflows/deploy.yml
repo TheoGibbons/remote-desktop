@@ -2,12 +2,8 @@ name: Deploy to EC2
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'renovate/**']
   workflow_dispatch:
-
-concurrency:
-  group: remote-desktop-production
-  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -54,14 +50,32 @@ jobs:
               "$(tail -n 15 "$log" | sed -e 's/%/%25/g' | sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/%0A/g')"
           fi
 
+  # Starts the real image, which nothing else here does. Renovate merges updates on the
+  # strength of these checks, so a base image that no longer works has to fail here.
+  image:
+    name: Start the relay and site
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # --wait fails unless every service turns healthy.
+      - run: docker compose up -d --build --wait --wait-timeout 180
+      - run: curl -fsS -o /dev/null http://127.0.0.1:8090/
+      - run: curl -fsS -o /dev/null http://127.0.0.1:8087/
+      - if: failure()
+        run: docker compose ps -a && docker compose logs --no-color
+
   # Deploys the commit that was tested, and only from main: a run started by
   # hand on another branch stops after the tests.
   deploy:
-    name: Deploy relay and site
-    needs: test
+    needs: [test, image]
     if: github.ref == 'refs/heads/main'
+    name: Deploy relay and site
     runs-on: ubuntu-latest
     environment: production
+    concurrency:
+      group: remote-desktop-production
+      cancel-in-progress: false
     steps:
       - name: Configure SSH
         env:
@@ -74,8 +88,9 @@ jobs:
           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
 
+      # The lock makes deploys take turns: the server is too small for several builds.
       - name: Deploy from the EC2 checkout
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
           EC2_USER: ${{ secrets.EC2_USER }}
-        run: ssh -o BatchMode=yes "$EC2_USER@$EC2_HOST" "bash ~/projects/remote-desktop/scripts/deploy.sh $GITHUB_SHA"
+        run: ssh -o BatchMode=yes -o ServerAliveInterval=30 "$EC2_USER@$EC2_HOST" "flock -w 1800 /tmp/hobby-deploy.lock bash ~/projects/remote-desktop/scripts/deploy.sh $GITHUB_SHA"
